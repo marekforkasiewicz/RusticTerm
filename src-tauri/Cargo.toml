@@ -1,0 +1,48 @@
+[package]
+name = "rusticterm"
+version = "0.5.0"
+edition = "2021"
+description = "Free SSH, SFTP, RDP, telnet and serial client for admins"
+license = "MIT"
+authors = ["Marek Forkasiewicz"]
+
+[lib]
+name = "rusticterm_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "net", "process"] }
+tokio-util = "0.7"
+russh = "0.67"
+russh-sftp = "4"
+portable-pty = "0.9"
+serialport = "4.10"
+ironrdp-client = { version = "0.3", features = ["rustls", "clipboard"] }
+ironrdp-pdu = "0.12"
+# Direct dep only so tests can name SessionError/GracefulDisconnectReason when
+# building RdpOutputEvent::Terminated fixtures; the production match arms never
+# need to name these types.
+ironrdp-session = "0.15"
+smallvec = "1"
+dirs = "7"
+base64 = "0.23"
+uuid = { version = "1", features = ["v4", "serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures = "0.3"
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
+tauri-plugin-single-instance = "2.5.5"
+# Native clipboard bridge for the terminal Copy/Paste menu: the embedded
+# webviews block navigator.clipboard (WebView2 denies readText, WebKitGTK
+# denies both), so the OS clipboard is reached directly per platform.
+arboard = { version = "3", features = ["wayland-data-control"] }
+
+[dev-dependencies]
+tempfile = "3"

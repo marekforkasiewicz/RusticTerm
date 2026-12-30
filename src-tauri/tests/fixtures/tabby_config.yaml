@@ -1,0 +1,22 @@
+# Termix 0.2.0 Task 4 fixture — Tabby config.yaml shape: profiles as a list
+# of flat `key: value` items. Pinned by src/import.rs tests:
+#   - "Prod box"  -> one ssh candidate (quoted name, explicit port/user)
+#   - "Local shell" -> non-ssh, skipped
+#   - "Broken"    -> ssh without host, skipped without panic
+configVersion: 4
+window:
+  css: ""
+profiles:
+  - name: "Prod box"
+    id: prod-box
+    type: ssh
+    host: prod.example.com
+    port: 2202
+    user: deploy
+  - name: Local shell
+    id: default
+    type: local
+  - name: Broken
+    id: broken
+    type: ssh
+    user: nobody

@@ -1,0 +1,1500 @@
+/* RusticTerm app chrome. Themes via CSS variables on <html data-theme>. */
+
+:root,
+html[data-theme='dark'] {
+  /* 2026-12-30 visual system (docs/superpowers/specs/2026-12-30-visual-system-design.md):
+     slate-blue terminal palette; --surface-2 for hover/inputs, --success for
+     connected status. Values verified >=4.5:1 text / >=3:1 non-text. */
+  --bg: #0f1420;
+  --bg-alt: #1a2130;
+  --fg: #e6eaf2;
+  --fg-dim: #9aa7b8;
+  --accent: #5b9dff;
+  --border: #303a4f;
+  --danger: #ef4444;
+  --success: #22c55e;
+  --surface-2: #232b3d;
+  /* Control boundaries (WCAG 1.4.11 >=3:1 vs --bg AND --bg-alt); --border
+     stays for decorative separators, which the criterion does not cover.
+     Review-fix 2026-12-30: #56617a measured 2.97:1 / 2.60:1 — under the
+     floor — and the token was never wired to any control; #6b7690 clears
+     4.05 / 3.54 (and 3.11 against the --surface-2 hover fill). */
+  --border-strong: #6b7690;
+  /* Review-fix B1: white on --accent measured 2.72:1 in the dark theme.
+     Foreground on accent fills moves to dark ink (#0f1420 = 6.76:1); the
+     light theme keeps white (5.17:1 on #2563eb). The check/dot glyphs live
+     in data-URIs, which cannot carry CSS vars, so each theme repeats them
+     with its own ink — same hand-sync rule as the select chevrons. */
+  --on-accent: #0f1420;
+  --check-glyph: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M3.5 8.5l3 3 6-7' fill='none' stroke='%230f1420' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  --radio-glyph: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='3' fill='%230f1420'/></svg>");
+  /* T3 (0.2.0): fixed per-type group accent palette (dark theme). */
+  --grp-ssh: #4f8cff;
+  --grp-local: #3fb950;
+  --grp-telnet: #d29922;
+  --grp-serial: #a371f7;
+  --grp-rdp: #f778ba;
+}
+
+html[data-theme='light'] {
+  /* Own palette, not a dark inversion: white modal/cards on a faintly tinted
+     app background, borders >=3:1. */
+  --bg: #f6f8fa;
+  --bg-alt: #ffffff;
+  --fg: #1c2430;
+  --fg-dim: #5b6675;
+  --accent: #2563eb;
+  --border: #d7dde6;
+  --danger: #dc2626;
+  /* #15803d, not green-600: success renders as TEXT in the statusbar and
+     must clear 4.5:1 on white (builder check, 2026-12-30). */
+  --success: #15803d;
+  --surface-2: #eef1f5;
+  --border-strong: #7d8896;
+  /* On-accent ink + glyphs: see the dark block — light keeps white on
+     #2563eb (5.17:1); the glyph URIs repeat the white ink by hand. */
+  --on-accent: #ffffff;
+  --check-glyph: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M3.5 8.5l3 3 6-7' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  --radio-glyph: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='3' fill='white'/></svg>");
+  /* T3 (0.2.0): darker variants of the same hues for light backgrounds. */
+  --grp-ssh: #1f6feb;
+  --grp-local: #1a7f37;
+  --grp-telnet: #9a6700;
+  --grp-serial: #6f42c1;
+  --grp-rdp: #bf3989;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  /* Visual system 2026-12-30: Inter only when installed locally (never
+     bundled); terminal content keeps its own mono stack. */
+  font-family: Inter, system-ui, 'Segoe UI', 'DejaVu Sans', sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+#app {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* ---- sidebar (placeholder until Task 5) ---------------------------------- */
+#sidebar {
+  width: 220px;
+  min-width: 220px;
+  background: var(--bg-alt);
+  border-right: 1px solid var(--border);
+  padding: 8px;
+  overflow-y: auto;
+}
+
+.sidebar-placeholder {
+  color: var(--fg-dim);
+  padding: 6px;
+}
+
+/* ---- main column ---------------------------------------------------------- */
+#main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* ---- tab bar --------------------------------------------------------------- */
+#tabbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--bg-alt);
+  border-bottom: 1px solid var(--border);
+  padding: 4px 6px;
+  overflow-x: auto;
+  min-height: 34px;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  color: var(--fg-dim);
+  border: 1px solid transparent;
+  border-radius: 5px 5px 0 0;
+  padding: 4px 10px;
+  min-height: 30px;
+  cursor: pointer;
+  font-size: 12px;
+  white-space: nowrap;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tab:hover {
+  color: var(--fg);
+  background: var(--bg);
+}
+
+/* 0.4.3: the close X is a visible chip (not a dim glyph): own background,
+   fixed-size hit target, never shrinks away when the label is long. */
+.tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  min-height: 18px;
+  margin-left: 2px;
+  border-radius: 4px;
+  background: var(--bg-alt);
+  color: var(--fg);
+  font-weight: bold;
+  font-size: 13px;
+}
+
+.tab-close:hover {
+  color: var(--danger);
+  /* Review-fix M3: deepen the rest fill (plan T3 exception) — --surface-2
+     is one step up in both themes, keeping the chip perceptible on hover. */
+  background: var(--surface-2);
+}
+
+.tab-add {
+  background: transparent;
+  border: none;
+  color: var(--fg-dim);
+  font-size: 16px;
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+
+/* 0.4.3: compact text button (Files/Pliki) — no emoji glyph dependency. */
+.tab-files {
+  font-size: 11px;
+  padding: 3px 8px;
+}
+
+.tab-add:hover {
+  color: var(--fg);
+  background: var(--bg);
+}
+
+/* 2026-12-30: margin-left:auto pins the broadcast+files pair to the RIGHT
+   end of the tabbar (user request: Pliki in the top-right corner). tabs.js
+   renders broadcast before files, so Files ends up as the rightmost
+   element (bar padding 6px => right edge ~1274 on a 1280px window). */
+.tab-broadcast {
+  margin-left: auto;
+}
+
+.tab-broadcast.broadcast-on {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+/* ---- panes ---------------------------------------------------------------- */
+#panes {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+}
+
+/* Collapse the (empty) panes container so #empty-state fills #main; when
+   panes exist the container is not :empty and keeps flex:1. */
+#panes:empty {
+  flex: 0;
+}
+
+/* ---- empty state (visual system T7, 2026-12-30) ----------------------------
+   Guidance + one primary CTA (reuses #btn-new-session). Centered column,
+   no animation; the CTA carries the primary button style + state layer. */
+#empty-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  min-height: 0;
+}
+
+#empty-state[hidden] {
+  display: none;
+}
+
+.empty-guidance {
+  margin: 0;
+  color: var(--fg-dim);
+  font-size: 12px;
+  text-align: center;
+}
+
+#empty-new-session {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: 5px;
+  padding: 5px 14px;
+  height: 28px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+#empty-new-session:hover {
+  filter: brightness(1.12);
+}
+
+#empty-new-session:active {
+  filter: brightness(0.85);
+}
+
+/* Primary statusbar read-out; secondary segments inherit #statusbar's dim. */
+.status-primary {
+  color: var(--fg);
+}
+
+.tab-pane-area {
+  position: absolute;
+  inset: 0;
+  padding: 2px;
+}
+
+.tab-pane-area.hidden {
+  display: none;
+}
+
+/* F1: a single terminal must fill the whole pane area. Split panes are
+   sized by .pane-grid, but a lone leaf cell is appended directly to the
+   area and has no height rule — it collapsed to content height (~60%).
+   Give the direct-child cell the full area height (border-box sizing is
+   global, so the 2px area padding stays intact). */
+.tab-pane-area > .pane-cell {
+  height: 100%;
+}
+
+.pane-grid {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+}
+
+.pane-grid.grid-h {
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr;
+}
+
+.pane-grid.grid-v {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr 1fr;
+}
+
+.pane-cell {
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+  background: #111111;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pane-cell.pane-focused {
+  border-color: var(--accent);
+}
+
+.pane-cell.pane-dead {
+  border-color: var(--fg-dim);
+  opacity: 0.75;
+}
+
+.pane-host {
+  flex: 1;
+  min-height: 0;
+}
+
+.pane-exit-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px;
+  background: var(--bg-alt);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.pane-exit-bar button {
+  background: var(--accent);
+  border: none;
+  color: var(--on-accent);
+  border-radius: 4px;
+  padding: 2px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.pane-exit-bar button:hover {
+  filter: brightness(1.15);
+}
+
+/* ---- RDP canvas pane ------------------------------------------------------ */
+.rdp-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  overflow: hidden;
+  position: relative;
+}
+
+.rdp-canvas {
+  outline: none;
+  image-rendering: pixelated;
+  max-width: 100%;
+  max-height: 100%;
+  cursor: default;
+}
+
+.rdp-status {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.6);
+  color: var(--fg-dim);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.rdp-status:empty {
+  display: none;
+}
+
+.rdp-status-fatal {
+  color: var(--danger);
+}
+
+/* ---- status bar ----------------------------------------------------------- */
+#statusbar {
+  background: var(--bg-alt);
+  border-top: 1px solid var(--border);
+  color: var(--fg-dim);
+  padding: 4px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-height: 24px;
+}
+
+/* xterm viewport must fill its host */
+.terminal {
+  height: 100%;
+}
+
+/* NOTE: do NOT force .xterm-viewport transparent here — xterm paints the
+   active theme's background inline on that element (it sits under the
+   screen layer), which is how color schemes reach the terminal. */
+
+/* ---- sidebar header ------------------------------------------------------ */
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px 8px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
+}
+
+.sidebar-header-buttons {
+  display: flex;
+  gap: 3px;
+  margin-left: auto;
+}
+
+.icon-btn {
+  position: relative; /* anchor for the hit-slop ::before below */
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  color: var(--fg-dim);
+  border-radius: 4px;
+  width: 28px;
+  height: 28px;
+  line-height: 1;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0;
+}
+
+/* Review-fix B2 (round 3): the chip stays 28x28 visually (spec), but the
+   hit area must be >=32px. ::before resolves its insets against the
+   PADDING box of the positioned ancestor: border-box 28 minus the 2x1px
+   border = 26, so inset:-3px yields 26+6 = 32x32 (2px beyond the
+   border-box per side) without moving layout. N5: at -3px the slop fully
+   covers the 2-3px gaps of the sidebar/tab strips — the standard
+   hit-slop trade-off, accepted by review. */
+.icon-btn::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+}
+
+/* 2026-12-30: shared inline-SVG icon sizing (visual-system spec: 16px in the
+   28px hit area, centered). Close chips and mini/search buttons carry their
+   own explicit width/height in markup (12-14px) and only need centering. */
+.icon-btn svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+  margin: auto;
+}
+
+.tab-add svg,
+.btn-mini svg,
+.sftp-prog-x svg,
+.search-overlay button svg {
+  display: block;
+  margin: auto;
+}
+
+.icon-btn:hover {
+  color: var(--fg);
+  background: var(--bg);
+}
+
+/* ---- session rows --------------------------------------------------------- */
+.sidebar-section {
+  margin-bottom: 10px;
+}
+
+.sidebar-group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-dim);
+  font-size: 11px;
+  letter-spacing: 0.5px;
+  padding: 6px 6px 2px;
+  border-left: 3px solid transparent;
+  cursor: pointer;
+  user-select: none;
+}
+
+.sidebar-group-header.grp-ssh { border-left-color: var(--grp-ssh); }
+.sidebar-group-header.grp-local { border-left-color: var(--grp-local); }
+.sidebar-group-header.grp-telnet { border-left-color: var(--grp-telnet); }
+.sidebar-group-header.grp-serial { border-left-color: var(--grp-serial); }
+.sidebar-group-header.grp-rdp { border-left-color: var(--grp-rdp); }
+
+.group-chevron {
+  width: 10px;
+  text-align: center;
+  font-size: 9px;
+  flex: none;
+}
+
+/* T3 (0.2.0): drag reorder feedback. */
+body.drag-active {
+  user-select: none;
+  cursor: grabbing;
+}
+
+.session-row.dragging {
+  opacity: 0.5;
+}
+
+.session-row.drop-before,
+.sidebar-group-header.drop-before {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+
+.session-row.drop-after,
+.sidebar-group-header.drop-after {
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
+
+.session-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  min-height: 32px;
+  border-radius: 5px;
+  cursor: pointer;
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.session-row:hover {
+  background: var(--bg);
+}
+
+.session-row-compact {
+  padding: 3px 8px;
+  min-height: 26px;
+}
+
+.session-glyph {
+  width: 16px;
+  text-align: center;
+  color: var(--accent);
+  flex: none;
+}
+
+/* T5 (0.3.0): connection-state dot on session rows (auto-reconnect panes). */
+.conn-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.conn-dot.reconnecting {
+  background: var(--accent);
+}
+
+.conn-dot.down {
+  background: var(--danger);
+}
+
+.session-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-empty {
+  color: var(--fg-dim);
+  font-size: 12px;
+  padding: 8px;
+}
+
+#sidebar-search {
+  width: calc(100% - 4px);
+  margin: 2px 2px 6px;
+  padding: 4px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  color: var(--fg);
+  font-size: 12px;
+  outline: none;
+}
+
+#sidebar-search:focus {
+  border-color: var(--accent);
+}
+
+/* Review-fix M4: outline:none above plus ID specificity would swallow the
+   generic input:focus-visible ring — re-state it here. */
+#sidebar-search:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* ---- context menu ---------------------------------------------------------- */
+.ctx-menu {
+  position: fixed;
+  z-index: 1000;
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px;
+  min-width: 120px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.ctx-item {
+  padding: 5px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--fg);
+}
+
+.ctx-item:hover {
+  background: var(--bg);
+}
+
+/* ---- modals ---------------------------------------------------------------- */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 12vh;
+  z-index: 900;
+}
+
+.modal {
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  min-width: 340px;
+  max-width: 90vw;
+  max-height: 76vh;
+  overflow-y: auto;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+}
+
+/* 0.4.2: app version footer in the settings modal. */
+.modal-version {
+  margin-top: 10px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+.modal h3 {
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.hostkey-text {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--fg);
+  word-break: break-all;
+  max-width: 46ch;
+  /* F5: the changed-host-key message carries old + new fingerprint on
+     separate lines; keep the line breaks visible. */
+  white-space: pre-line;
+}
+
+.session-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  /* Labels carry meaning: primary color; dim is reserved for hints/meta. */
+  color: var(--fg);
+}
+
+.form-field input,
+.form-field select {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 5px 7px;
+  height: 28px;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.form-field input:focus,
+.form-field select:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.form-field-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 2026-12-30 (visual system T5): checkboxes/radios onto the palette —
+   appearance:none + --surface-2 fill, accent + on-accent-ink check when
+   checked (radio: matching dot; per-theme glyph URIs in the token blocks).
+   The task-3 focus-visible ring still applies via the generic
+   input:focus-visible rule; the wrapping label.form-field-check stays the
+   click target. */
+input[type='checkbox'],
+input[type='radio'] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface-2);
+  cursor: pointer;
+}
+
+input[type='radio'] {
+  border-radius: 50%;
+}
+
+input[type='checkbox']:checked {
+  background: var(--accent) var(--check-glyph) center / 10px no-repeat;
+}
+
+input[type='radio']:checked {
+  background: var(--accent) var(--radio-glyph) center / 8px no-repeat;
+}
+
+/* T7 (0.2.0): SSH extensions — forwarding rows in the session dialog. */
+.fw-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.fw-row input,
+.fw-row select {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+
+.btn-mini {
+  align-self: flex-start;
+  background: transparent;
+  color: var(--fg-dim);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.btn-mini:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+
+.form-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.form-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.form-buttons button {
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  color: var(--fg);
+  border-radius: 5px;
+  padding: 5px 14px;
+  height: 28px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.form-buttons button[type='submit'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.form-buttons button[type='submit']:hover {
+  filter: brightness(1.12);
+}
+
+/* ---- quick connect ---------------------------------------------------------- */
+.modal-quick {
+  min-width: 380px;
+}
+
+/* ---- import preview (T5, 0.2.0) -------------------------------------------- */
+.modal-import {
+  min-width: 460px;
+}
+
+.import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 12px;
+}
+
+.import-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.import-row.duplicate {
+  opacity: 0.55;
+}
+
+.import-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+
+.import-name {
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.import-target {
+  color: var(--fg-dim);
+  font-size: 12px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-dup {
+  font-size: 11px;
+  color: var(--danger);
+  white-space: nowrap;
+}
+
+.import-empty {
+  color: var(--fg-dim);
+  font-size: 12px;
+  margin: 0 0 12px;
+}
+
+.qc-hint {
+  color: var(--fg-dim);
+  font-size: 11px;
+  margin-bottom: 6px;
+}
+
+.qc-input {
+  width: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  padding: 7px 9px;
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.qc-input:focus {
+  outline: 1px solid var(--accent);
+}
+
+/* ---- SFTP file panel -------------------------------------------------------- */
+#sftp-panel {
+  width: 240px;
+  min-width: 240px;
+  background: var(--bg-alt);
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+
+#sftp-panel.hidden {
+  display: none;
+}
+
+.sftp-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sftp-title {
+  flex: 1;
+  font-size: 12px;
+  color: var(--fg-dim);
+  letter-spacing: 0.5px;
+}
+
+.sftp-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 8px;
+  font-size: 11px;
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+
+.sftp-crumb {
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.sftp-crumb:hover {
+  text-decoration: underline;
+}
+
+.sftp-crumb-sep {
+  color: var(--fg-dim);
+}
+
+.sftp-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
+.sftp-empty {
+  color: var(--fg-dim);
+  font-size: 11px;
+  padding: 6px 8px;
+}
+
+.sftp-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sftp-entry:hover {
+  background: var(--bg);
+}
+
+.sftp-icon {
+  flex: none;
+  font-size: 11px;
+}
+
+.sftp-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sftp-meta {
+  flex: none;
+  color: var(--fg-dim);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.sftp-status {
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--fg-dim);
+  border-top: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-height: 16px;
+}
+
+/* ---- T4 (0.3.0): multi-select, transfer toolbar, progress rows ----------- */
+.sftp-entry.selected {
+  background: var(--bg);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.sftp-toolbar {
+  display: flex;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sftp-toolbar.hidden {
+  display: none;
+}
+
+.sftp-tool-btn {
+  flex: 1;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  font-size: 11px;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+
+.sftp-tool-btn:hover {
+  border-color: var(--accent);
+}
+
+.sftp-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 8px;
+}
+
+.sftp-prog-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 11px;
+  transition: opacity 0.4s ease;
+}
+
+.sftp-prog-row.fading {
+  opacity: 0;
+}
+
+.sftp-prog-name {
+  flex: none;
+  max-width: 92px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sftp-bar-track {
+  flex: 1;
+  height: 6px;
+  background: var(--bg-alt);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.sftp-bar-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+}
+
+.sftp-prog-row.done .sftp-bar-fill {
+  background: var(--success);
+}
+
+.sftp-prog-row.cancelled .sftp-bar-fill {
+  background: var(--fg-dim);
+}
+
+.sftp-prog-row.errored .sftp-bar-fill {
+  background: var(--danger);
+}
+
+.sftp-prog-x {
+  flex: none;
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  font-size: 11px;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.sftp-prog-x:hover {
+  color: var(--fg);
+}
+/* ---- dark scrollbars ------------------------------------------------------- */
+/* 2026-12-30: the zoom:1.2 hack is gone — real sizes carry the density now. */
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 5px; }
+
+/* ---- T8 (0.2.0): buffer search overlay + multi-line paste preview -------- */
+.search-overlay {
+  position: fixed;
+  top: 12px;
+  right: 18px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  /* 2026-12-30 (visual system T5, ruling): --panel/--surface never existed;
+     floating surfaces (.modal, .scheme-select-panel) use --bg-alt. */
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+
+.search-overlay input {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 13px;
+  width: 220px;
+  outline: none;
+}
+
+.search-overlay button {
+  background: transparent;
+  color: var(--fg-dim);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.search-overlay button:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+
+.search-count {
+  font-size: 12px;
+  color: var(--fg-dim);
+  min-width: 40px;
+  text-align: center;
+}
+
+.paste-preview {
+  max-height: 160px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  margin: 8px 0;
+}
+
+.ctx-item-disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* 0.4.5: scheme picker — palette-swatch menu + live preview
+   (frontend/js/schememenu.js). Comfort/readability criteria from
+   docs/superpowers/specs/2026-12-29-scheme-picker-design.md: click
+   targets >= 32px, chips >= 10px with >= 2px gap, names never
+   truncated, menu scrolls instead of clipping. */
+.scheme-select {
+  position: relative;
+}
+
+.scheme-select-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 8px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.scheme-select-btn:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.scheme-select-btn-name {
+  flex: none;
+}
+
+.scheme-select-btn-chips {
+  display: flex;
+  /* 2026-12-30 (visual system T5): comfort rule — chips >= 2px apart. */
+  gap: 2px;
+  flex: none;
+}
+
+.scheme-btn-chip {
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+}
+
+/* Fixed (not absolute): the settings modal scrolls and would clip an
+   absolutely-positioned panel; JS positions it from the button rect. */
+.scheme-select-panel {
+  position: fixed;
+  display: none;
+  max-height: 300px; /* ~8 rows, then scroll */
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  /* Above modal content (overlay is z-index 900). */
+  z-index: 950;
+}
+
+.scheme-select-panel.open {
+  display: block;
+}
+
+.scheme-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 4px 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--fg);
+  font-size: 13px;
+  font-family: inherit;
+  text-align: left;
+  white-space: nowrap; /* names never truncated */
+  cursor: pointer;
+}
+
+.scheme-row:hover {
+  background: var(--bg);
+}
+
+.scheme-row.selected {
+  border-color: var(--accent);
+  background: var(--bg);
+}
+
+.scheme-row-name {
+  flex: none;
+}
+
+.scheme-row-chips {
+  display: flex;
+  gap: 2px;
+  flex: none;
+}
+
+.scheme-row-chip {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.scheme-preview-wrap {
+  margin-top: 6px;
+}
+
+.scheme-preview-label {
+  font-size: 11px;
+  color: var(--fg-dim);
+  margin-bottom: 3px;
+}
+
+.scheme-preview {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px 10px;
+}
+
+.scheme-preview-text {
+  font-family: 'DejaVu Sans Mono', monospace;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.scheme-preview-ansi {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 3px 6px;
+}
+
+.scheme-preview-cell {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.scheme-preview-block {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.scheme-preview-code {
+  font-size: 9px;
+}
+
+/* --- settings tabs (2026-12-30, docs/superpowers/specs/2026-12-30-settings-tabs-design.md) --- */
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 4px 0 10px;
+}
+
+.settings-tab {
+  min-height: 28px;
+  padding: 4px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--bg-alt);
+  color: var(--fg-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.settings-tab:hover {
+  color: var(--fg);
+  border-color: var(--fg-dim);
+}
+
+.settings-tab.active {
+  color: var(--fg);
+  border-color: var(--accent);
+  background: var(--bg);
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* Load-bearing: the author display:flex above beats the UA [hidden] rule,
+   so hidden sections must be switched off explicitly — unfocusable, zero rect. */
+.settings-section[hidden] {
+  display: none;
+}
+
+/* ---- 2026-12-30: native <select> chrome override --------------------------
+   WebKitGTK paints native select chrome and ignores the author's
+   background/color, so every <select> rendered as a light box with an
+   invisible label (settings screenshots, 2026-12-30; the theme and
+   language selects were unreadable). appearance:none hands the box to
+   the author styles above; the dropdown arrow becomes an inline SVG
+   chevron tinted per theme (--fg-dim). Placed last so padding-right and
+   background-image win over the per-group shorthand rules — the grouped
+   selectors are needed because `.form-field select { background: … }`
+   (0,1,1) would otherwise reset background-image over a bare `select`
+   rule (0,0,1) regardless of order. */
+select,
+.form-field select,
+.fw-row select {
+  -webkit-appearance: none;
+  appearance: none;
+  /* 2026-12-30 (visual system T5): chevron strokes are the literal per-theme
+     --fg-dim values (dark #9aa7b8 / light #5b6675); data-URIs cannot carry
+     CSS variables, so the hexes are kept in sync by hand. */
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6'><path d='M1 1l4 4 4-4' fill='none' stroke='%239aa7b8' stroke-width='1.5' stroke-linecap='round'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  padding-right: 24px;
+}
+
+html[data-theme='light'] select {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6'><path d='M1 1l4 4 4-4' fill='none' stroke='%235b6675' stroke-width='1.5' stroke-linecap='round'/></svg>");
+}
+
+/* ---- interaction states (visual system 2026-12-30) -------------------------
+   One layer for hover / pressed / focus-visible / disabled across every
+   interactive chrome control. Color-only transitions: nothing shifts layout
+   on press. The selected-tab fill uses --surface-2 (not --surface) because
+   the tabbar itself sits on --surface; filling with it would be invisible. */
+.icon-btn, .btn-mini, .form-buttons button, .tab, .session-row, .ctx-item,
+.sftp-tool-btn, .tab-add, .scheme-select-btn, .scheme-row,
+#empty-new-session {
+  transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.icon-btn:hover, .btn-mini:hover, .form-buttons button:hover, .tab:hover,
+.session-row:hover, .ctx-item:hover, .sftp-tool-btn:hover, .tab-add:hover,
+.scheme-select-btn:hover, .scheme-row:hover {
+  background: var(--surface-2);
+  color: var(--fg);
+}
+
+.icon-btn:active, .btn-mini:active, .form-buttons button:active, .tab:active,
+.session-row:active, .ctx-item:active, .sftp-tool-btn:active, .tab-add:active,
+.scheme-select-btn:active, .scheme-row:active {
+  background: var(--border);
+}
+
+/* Primary buttons keep their accent in hover/pressed states (the brightness
+   bump/dip comes from the base rules; only the background is corrected here
+   because the generic layer above would otherwise repaint them --surface-2). */
+.form-buttons button[type='submit']:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.form-buttons button[type='submit']:active {
+  background: var(--accent);
+  border-color: var(--accent);
+  filter: brightness(0.85);
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button:disabled,
+input:disabled,
+select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Selected tab: filled sheet + 2px accent underline — not a focus-ring box. */
+.tab-active {
+  color: var(--fg);
+  background: var(--surface-2);
+  border-color: var(--border);
+  border-bottom-color: transparent;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}

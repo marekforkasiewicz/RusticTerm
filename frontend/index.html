@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RusticTerm</title>
+  <link rel="stylesheet" href="vendor/xterm/xterm.css" />
+  <link rel="stylesheet" href="css/app.css" />
+  <script src="vendor/xterm/xterm.js"></script>
+  <script src="vendor/xterm/addon-fit.js"></script>
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="sidebar-header">
+        <!-- 2026-12-30: brand text dropped from the sidebar header — six 28px
+             icon buttons do not fit beside it in a 220px column; identity
+             lives in the window titlebar and the settings version footer. -->
+        <!-- 2026-12-30: glyph buttons replaced with inline SVG (stroke 1.5,
+             currentColor, no text glyphs/emoji) per the visual-system spec. -->
+        <span class="sidebar-header-buttons">
+          <button id="btn-quickconnect" class="icon-btn" title="Quick connect (Ctrl+K)" data-i18n-title="tip.quickconnect"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12L13 2Z"/></svg></button>
+          <button id="btn-new-session" class="icon-btn" title="New session" data-i18n-title="tip.newsession"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button id="btn-import" class="icon-btn" title="Import sessions" data-i18n-title="tip.import"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></button>
+          <button id="btn-cfgexport" class="icon-btn" title="Export config" data-i18n-title="tip.exportcfg"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M12 17v-6m0 0 2.5 2.5M12 11l-2.5 2.5"/></svg></button>
+          <button id="btn-cfgimport" class="icon-btn" title="Import config" data-i18n-title="tip.cfgimport"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M12 11v6m0 0-2.5-2.5M12 17l2.5-2.5"/></svg></button>
+          <button id="btn-settings" class="icon-btn" title="Settings" data-i18n-title="tip.settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1Z"/></svg></button>
+        </span>
+      </div>
+      <input type="file" id="cfg-import-file" accept=".json" hidden />
+      <input id="sidebar-search" type="search" placeholder="Search sessions" data-i18n-placeholder="sidebar.search" />
+      <div id="sidebar-sessions" class="sidebar-section"></div>
+      <div id="sidebar-recents" class="sidebar-section"></div>
+    </aside>
+    <main id="main">
+      <div id="tabbar"></div>
+      <div id="panes"></div>
+      <!-- 2026-12-30 (visual system T7): shown iff zero panes; the CTA
+           reuses the toolbar #btn-new-session handler (wired in app.js). -->
+      <div id="empty-state" hidden>
+        <p class="empty-guidance" data-i18n="empty.guidance">No sessions open — start a new one or import existing.</p>
+        <button id="empty-new-session" type="button" data-i18n="empty.newsession">New session</button>
+      </div>
+      <div id="statusbar"></div>
+    </main>
+    <aside id="sftp-panel" class="hidden">
+      <div class="sftp-header">
+        <span class="sftp-title" data-i18n="sftp.title">Files</span>
+        <button id="sftp-upload" class="icon-btn" title="Upload file" data-i18n-title="tip.upload"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></button>
+        <input id="sftp-file-input" type="file" hidden multiple />
+      </div>
+      <div id="sftp-breadcrumb" class="sftp-breadcrumb"></div>
+      <div id="sftp-toolbar" class="sftp-toolbar hidden"></div>
+      <div id="sftp-list" class="sftp-list"></div>
+      <div id="sftp-progress" class="sftp-progress"></div>
+      <div id="sftp-status" class="sftp-status"></div>
+    </aside>
+  </div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

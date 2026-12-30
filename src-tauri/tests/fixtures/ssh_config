@@ -1,0 +1,24 @@
+# Termix 0.2.0 Task 4 fixture — OpenSSH client config shape.
+# Pinned by src/import.rs tests:
+#   - "Host web1"            -> candidate alice@web1.internal:22 (HostName wins)
+#   - "Host dev-* bastion"   -> candidate bob@10.0.0.5:22 named after the first
+#                               non-wildcard pattern ("bastion")
+#   - "Host *"               -> wildcard-only block, skipped
+#   - "Include ..."          -> ignored (not followed)
+#   - "Host legacy"          -> candidate carol@legacy:22 (no HostName => pattern)
+Host web1
+    HostName web1.internal
+    User alice
+    Port 22
+
+Host dev-* bastion
+    HostName 10.0.0.5
+    User bob
+
+Host *
+    ServerAliveInterval 60
+
+Include ~/.ssh/extra_config
+
+Host legacy
+    User carol
