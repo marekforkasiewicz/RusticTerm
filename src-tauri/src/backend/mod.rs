@@ -1,6 +1,7 @@
 //! Shared backend types: the uniform interface every protocol backend speaks.
 
 pub mod local;
+pub mod osc7;
 pub mod rdp;
 pub mod serial;
 pub mod ssh;
@@ -33,6 +34,12 @@ pub enum TermChunk {
     },
     /// Human-readable status line for the pane. `fatal` marks terminal states.
     Status { text: String, fatal: bool },
+    /// T9 (0.6.0): the shell reported its working directory via OSC 7
+    /// (percent-decoded absolute path). The frontend file panel may follow
+    /// it — gated by the `follow_cwd` setting, applied frontend-side so a
+    /// mid-session toggle needs no reconnect. Forward-compatible: older
+    /// frontends ignore unknown chunk kinds (terminal.js `_handleChunk`).
+    Cwd { path: String },
 }
 
 /// Control messages from the manager to a backend.

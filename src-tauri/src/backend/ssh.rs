@@ -17,6 +17,9 @@ use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCe
 use russh::ChannelMsg;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncReadExt, AsyncWriteExt};
 
+use crate::backend::osc7::{
+    bash_snippet, fish_snippet, parse_probe_answer, probe_line, zsh_snippet, Osc7Parser, ShellKind,
+};
 use crate::backend::{BackendIo, Ctrl, ExitReason, TermChunk, TERM_XTERM_256COLOR};
 use crate::manager::{AuthPrompt, AuthPromptResolver, HostKeyResolver};
 use crate::sessions::{Forward, JumpSpec, SessionSpec, SshAuth};
@@ -39,6 +42,10 @@ pub struct SshBackendOptions {
     pub forwards: Vec<Forward>,
     /// T6 (0.2.0): when true and auth is Interactive, sign via ssh-agent.
     pub agent: bool,
+    /// T9 (0.6.0): install the OSC 7 cwd hook (shell probe + one-line hook)
+    /// after the shell starts. Read from settings at connect time; toggling
+    /// mid-session affects only future connects (documented, design §5).
+    pub follow_cwd: bool,
 }
 
 /// Client handler: routes the server key through the manager's host-key gate.
@@ -772,6 +779,30 @@ pub async fn run(spec: &SessionSpec, mut io: BackendIo, ssh: SshBackendOptions) 
         return ExitReason::Error(format!("shell request: {e}"));
     }
 
+    // ---- OSC 7 cwd hook (0.6.0, reworked in 0.6.1) --------------------------
+    // The shell is detected on a separate exec channel, so nothing is typed
+    // into terminals that turn out not to run bash/zsh/fish. The one-line hook
+    // goes in only at an idle prompt, and its echo is hidden (CwdPump).
+    let mut pump = CwdPump::new(ssh.follow_cwd);
+    let (probe_tx, mut probe_rx) = tokio::sync::oneshot::channel::<Option<ShellKind>>();
+    let mut probe_pending = ssh.follow_cwd;
+    let probe_task = ssh.follow_cwd.then(|| {
+        let session = Arc::clone(&session);
+        tokio::spawn(async move {
+            let kind = tokio::time::timeout(
+                Duration::from_millis(PROBE_TIMEOUT_MS),
+                probe_shell(&session),
+            )
+            .await
+            .unwrap_or(None);
+            let _ = probe_tx.send(kind);
+        })
+    });
+    let hook_until = tokio::time::Instant::now() + Duration::from_millis(HOOK_WINDOW_MS);
+    // One deadline (None = parked): quiet window while waiting, give-up while
+    // the echo is hidden.
+    let mut hook_at: Option<tokio::time::Instant> = None;
+
     // ---- bridge -------------------------------------------------------------
     let mut exit_code: Option<u32> = None;
     // T5 (0.3.0): a channel close WITHOUT an exit status means the connection
@@ -780,12 +811,37 @@ pub async fn run(spec: &SessionSpec, mut io: BackendIo, ssh: SshBackendOptions) 
     // dropping its input receiver) stays Clean.
     let mut user_close = false;
     loop {
+        let hook_fut = async {
+            match hook_at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
         tokio::select! {
             msg = channel.wait() => {
                 match msg {
                     Some(ChannelMsg::Data { data }) => {
-                        if io.output_tx.send(TermChunk::Data { data: data.to_vec() }).is_err() {
+                        let (fwd, cwd) = pump.feed(&data);
+                        match pump.phase() {
+                            Phase::Waiting => {
+                                hook_at = Some(
+                                    tokio::time::Instant::now()
+                                        + Duration::from_millis(PROMPT_IDLE_MS),
+                                );
+                            }
+                            Phase::Done => hook_at = None,
+                            Phase::Hiding => {}
+                        }
+                        if !fwd.is_empty()
+                            && io.output_tx.send(TermChunk::Data { data: fwd }).is_err()
+                        {
                             break;
+                        }
+                        if let Some(path) = cwd {
+                            tracing::info!("cwdchunk path={path}");
+                            if io.output_tx.send(TermChunk::Cwd { path }).is_err() {
+                                break;
+                            }
                         }
                     }
                     Some(ChannelMsg::ExitStatus { exit_status }) => {
@@ -798,6 +854,7 @@ pub async fn run(spec: &SessionSpec, mut io: BackendIo, ssh: SshBackendOptions) 
             input = io.input_rx.recv() => {
                 match input {
                     Some(data) => {
+                        pump.user_input(&data);
                         if channel.data_bytes(data).await.is_err() {
                             break;
                         }
@@ -826,9 +883,54 @@ pub async fn run(spec: &SessionSpec, mut io: BackendIo, ssh: SshBackendOptions) 
                     None => {}
                 }
             }
+            kind = &mut probe_rx, if probe_pending => {
+                probe_pending = false;
+                let kind = kind.unwrap_or(None);
+                tracing::info!("cwdprobe verdict={kind:?}");
+                pump.set_shell(kind);
+                if pump.phase() == Phase::Waiting {
+                    hook_at = Some(
+                        tokio::time::Instant::now() + Duration::from_millis(PROMPT_IDLE_MS),
+                    );
+                }
+            }
+            _ = hook_fut => {
+                hook_at = None;
+                match pump.phase() {
+                    Phase::Waiting => {
+                        if tokio::time::Instant::now() >= hook_until {
+                            pump.give_up();
+                        } else if let Some(snippet) = pump.take_snippet() {
+                            if channel.data_bytes(snippet).await.is_err() {
+                                break;
+                            }
+                            tracing::info!("cwdsnippet injected");
+                            hook_at = Some(
+                                tokio::time::Instant::now()
+                                    + Duration::from_millis(HOOK_GIVEUP_MS),
+                            );
+                        }
+                        // Not at a prompt yet: the next output re-arms.
+                    }
+                    Phase::Hiding => {
+                        // The hook never reported: show what was held back.
+                        tracing::info!("cwdsnippet unanswered");
+                        let held = pump.give_up();
+                        if !held.is_empty()
+                            && io.output_tx.send(TermChunk::Data { data: held }).is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Phase::Done => {}
+                }
+            }
         }
     }
 
+    if let Some(t) = probe_task {
+        t.abort();
+    }
     drop(channel);
     // T6 (0.2.0): tear down the forwarding listeners, then drop the jump
     // connection (keeps the tunnel alive for the whole session otherwise).
@@ -840,6 +942,191 @@ pub async fn run(spec: &SessionSpec, mut io: BackendIo, ssh: SshBackendOptions) 
         Some(c) => ExitReason::Clean(c as i32),
         None if user_close => ExitReason::Clean(0),
         None => ExitReason::Error("connection lost".into()),
+    }
+}
+
+// ============================================================================
+// OSC 7 cwd hook (0.6.1): shell detection on its own channel + the pure state
+// machine that decides when to type the hook and hides its echo.
+// ============================================================================
+
+/// The whole shell probe (channel open + command) must finish within this.
+const PROBE_TIMEOUT_MS: u64 = 4_000;
+/// Quiet time after the last output before the prompt counts as idle.
+const PROMPT_IDLE_MS: u64 = 250;
+/// No hook later than this after the shell started.
+const HOOK_WINDOW_MS: u64 = 15_000;
+/// How long the hook's echo stays hidden if the hook never reports.
+const HOOK_GIVEUP_MS: u64 = 3_000;
+/// Output kept to judge whether the shell sits at a prompt.
+const TAIL_MAX: usize = 4_096;
+/// Hidden output beyond this is no snippet echo: give it back.
+const HIDDEN_MAX: usize = 64 * 1024;
+
+/// Ask the login shell which shell it is, without touching the terminal.
+async fn probe_shell(session: &SshHandle) -> Option<ShellKind> {
+    let mut ch = session.channel_open_session().await.ok()?;
+    ch.exec(true, probe_line()).await.ok()?;
+    let mut out: Vec<u8> = Vec::new();
+    while let Some(msg) = ch.wait().await {
+        match msg {
+            ChannelMsg::Data { data } => {
+                out.extend_from_slice(&data);
+                if out.len() > HIDDEN_MAX {
+                    break;
+                }
+            }
+            ChannelMsg::Failure | ChannelMsg::Eof | ChannelMsg::Close => break,
+            _ => {}
+        }
+    }
+    parse_probe_answer(&out)
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub(crate) enum Phase {
+    /// Waiting for the shell verdict and an idle prompt.
+    Waiting,
+    /// Hook typed; output is held back until its first OSC 7.
+    Hiding,
+    /// Finished (hooked, given up or switched off): output passes through.
+    Done,
+}
+
+/// The OSC 7 parser runs in EVERY phase, also with `follow` off: native OSC 7
+/// still flows and the follow toggle is applied in the frontend.
+pub(crate) struct CwdPump {
+    parser: Osc7Parser,
+    phase: Phase,
+    shell: Option<ShellKind>,
+    tail: Vec<u8>,
+    held: Vec<u8>,
+}
+
+fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).rposition(|w| w == needle)
+}
+
+impl CwdPump {
+    pub fn new(follow: bool) -> Self {
+        CwdPump {
+            parser: Osc7Parser::new(),
+            phase: if follow { Phase::Waiting } else { Phase::Done },
+            shell: None,
+            tail: Vec::new(),
+            held: Vec::new(),
+        }
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// Verdict of the shell probe; None = nothing to hook.
+    pub fn set_shell(&mut self, kind: Option<ShellKind>) {
+        self.shell = kind;
+        if kind.is_none() && self.phase == Phase::Waiting {
+            self.phase = Phase::Done;
+        }
+    }
+
+    /// The user typed before the hook went in: never mix the two, skip it.
+    /// Automatic terminal replies (ESC [ ... c/R/n, focus events, OSC/DCS
+    /// answers) are not typing.
+    pub fn user_input(&mut self, data: &[u8]) {
+        if self.phase != Phase::Waiting || data.is_empty() {
+            return;
+        }
+        let reply = match data {
+            [0x1b, b'[', .., last] => matches!(last, b'c' | b'R' | b'n' | b'y' | b'I' | b'O'),
+            [0x1b, b']' | b'P', ..] => true,
+            _ => false,
+        };
+        if !reply {
+            self.phase = Phase::Done;
+        }
+    }
+
+    /// Feed PTY output; returns (bytes for the terminal, reported cwd).
+    pub fn feed(&mut self, data: &[u8]) -> (Vec<u8>, Option<String>) {
+        if self.phase != Phase::Hiding {
+            if self.phase == Phase::Waiting {
+                self.tail.extend_from_slice(data);
+                let cut = self.tail.len().saturating_sub(TAIL_MAX);
+                self.tail.drain(..cut);
+            }
+            return (data.to_vec(), self.parser.feed(data));
+        }
+        for (i, b) in data.iter().enumerate() {
+            self.held.push(*b);
+            if let Some(path) = self.parser.feed(std::slice::from_ref(b)) {
+                // The hook reported: drop its echo and let the shell redraw
+                // the prompt over the one already on screen.
+                self.phase = Phase::Done;
+                self.held.clear();
+                let mut out = b"\r\x1b[K".to_vec();
+                let rest = &data[i + 1..];
+                out.extend_from_slice(rest);
+                let later = self.parser.feed(rest);
+                return (out, later.or(Some(path)));
+            }
+        }
+        if self.held.len() > HIDDEN_MAX {
+            return (self.give_up(), None);
+        }
+        (Vec::new(), None)
+    }
+
+    /// Is the shell sitting at its prompt? bash >= 5.1, zsh and fish switch
+    /// bracketed paste on exactly while reading a line; without that signal
+    /// the current line must end like a prompt. Full-screen programs: never.
+    fn at_prompt(&self) -> bool {
+        let t = &self.tail;
+        if rfind(t, b"\x1b[?1049h") > rfind(t, b"\x1b[?1049l") {
+            return false;
+        }
+        let on = rfind(t, b"\x1b[?2004h");
+        let off = rfind(t, b"\x1b[?2004l");
+        if on.is_some() || off.is_some() {
+            return on > off;
+        }
+        let line = t.rsplit(|b| *b == b'\n').next().unwrap_or(b"");
+        let text = String::from_utf8_lossy(line);
+        // Drop trailing blanks and colour resets (ESC [ ... m).
+        let mut s = text.trim_end();
+        while let Some(pos) = s.rfind("\x1b[") {
+            let seq = &s[pos + 2..];
+            let is_sgr = seq.ends_with('m')
+                && seq[..seq.len() - 1].bytes().all(|b| b.is_ascii_digit() || b == b';');
+            if !is_sgr {
+                break;
+            }
+            s = s[..pos].trim_end();
+        }
+        s.ends_with(['$', '#', '%', '>', '❯', '➜', 'λ'])
+    }
+
+    /// The hook line to type now, if everything is ready. At most once: from
+    /// here on the output is hidden.
+    pub fn take_snippet(&mut self) -> Option<Vec<u8>> {
+        if self.phase != Phase::Waiting || !self.at_prompt() {
+            return None;
+        }
+        let s = match self.shell? {
+            ShellKind::Bash => bash_snippet(),
+            ShellKind::Zsh => zsh_snippet(),
+            ShellKind::Fish => fish_snippet(),
+        };
+        self.phase = Phase::Hiding;
+        self.tail = Vec::new();
+        Some(s.into_bytes())
+    }
+
+    /// Stop trying; returns held-back output so no terminal byte is lost.
+    pub fn give_up(&mut self) -> Vec<u8> {
+        self.phase = Phase::Done;
+        self.tail = Vec::new();
+        std::mem::take(&mut self.held)
     }
 }
 
@@ -1472,13 +1759,12 @@ mod tests {
     /// principal 127.0.0.1, valid 2020-01-01 .. 2099-01-01. Lets the test
     /// server present a certificate instead of a bare key.
     const TEST_CERT_PUB: &str = concat!(
-        "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIB",
-        "+3fC9uVHEk8UfybaA2tAM23pev2I0vvc7Ks7mznVegAAAAIN0X/2qQ7b0MbO/UTRO9+8VYS10xTw07rx",
-        "+gcV/Jf1BuAAAAAAAAAAAAAAACAAAAE3Rlcm1peC10ZXN0LWhvc3RrZXkAAAANAAAACTEyNy4w",
-        "LjAuMQAAAABeC9LwAAAAAPKlFXAAAAAAAAAAAAAAAAAAAAAzAAAAC3NzaC1lZDI1NTE5AAAA",
-        "IBgRdFn/OHlLQGSLGKVVZGhkYrDU4MNdQHl/d8IMq6VKAAAAUwAAAAtzc2gtZWQyNTUxOQAA",
-        "AEA5rBq7Z3QuFrmSgJ0LisACYBoYtbNWU6yT/vAINf9bApQz19mV9VqIbr7XGbuPPvEUdxeTz",
-        "D4HuWCV8U/nIZYC termix-test"
+        "ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAICu",
+        "zSWEgO0V9bjdfqE5RlDBRxqubn3GAyhfId9hymTN9AAAAIN2w2mxOWNxklluK/OuCRkXYQJJkZwpe6sz1RFylC/5",
+        "sAAAAAAAAAAAAAAACAAAAE3Rlcm1peC10ZXN0LWhvc3RrZXkAAAANAAAACTEyNy4wLjAuMQAAAABeC9LwAAAAAPK",
+        "lFXAAAAAAAAAAAAAAAAAAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIKJcO4cfGpFEN8pogJq7K45v1iV2L4WkcWzKb2n",
+        "0l5DqAAAAUwAAAAtzc2gtZWQyNTUxOQAAAEA1HM2WPyaKcTSUJaPYo6jOdC1NRCfgxucOdSZzP8y5gHSTkQfbkQD",
+        "vdUafdxjed8CmkNE/gbM9NEQ08gb4xJwK termix-test"
     );
 
     /// Start a test server that additionally presents TEST_CERT_PUB as its
@@ -2029,5 +2315,94 @@ mod tests {
         if let Some(pid) = pid {
             let _ = tokio::process::Command::new("kill").arg(pid.to_string()).output().await;
         }
+    }
+
+    // ---- CwdPump unit tests (pure logic, no PTY) ---------------------------
+
+    const PROMPT: &[u8] = b"\x1b[?2004hfork@tuf:~$ ";
+
+    #[test]
+    fn pump_hides_the_hook_echo_and_redraws_the_prompt() {
+        let mut p = CwdPump::new(true);
+        assert_eq!(p.feed(b"Welcome\r\n").0, b"Welcome\r\n".to_vec());
+        // The prompt shows at once: nothing is held while waiting.
+        assert_eq!(p.feed(PROMPT).0, PROMPT.to_vec());
+        assert!(p.take_snippet().is_none(), "no verdict yet");
+        p.set_shell(Some(ShellKind::Bash));
+        let snip = p.take_snippet().expect("idle prompt + verdict");
+        assert_eq!(p.phase(), Phase::Hiding);
+        // Echo (wrapped by readline, split over reads): invisible.
+        assert!(p.feed(&snip[..40]).0.is_empty());
+        assert!(p.feed(b" \r").0.is_empty());
+        assert!(p.feed(&snip[40..]).0.is_empty());
+        let mut last = b"\x1b[?2004l\r\x1b]7;file://localhost/home/a%20b\x07".to_vec();
+        last.extend_from_slice(PROMPT);
+        let (fwd, cwd) = p.feed(&last);
+        assert_eq!(cwd.as_deref(), Some("/home/a b"));
+        let mut want = b"\r\x1b[K".to_vec();
+        want.extend_from_slice(PROMPT);
+        assert_eq!(fwd, want);
+        assert_eq!(p.phase(), Phase::Done);
+        assert!(p.take_snippet().is_none(), "at most once");
+        // Later cds still report, bytes pass through.
+        let seq = b"\x1b]7;file://localhost/tmp\x07";
+        assert_eq!(p.feed(seq), (seq.to_vec(), Some("/tmp".into())));
+    }
+
+    #[test]
+    fn pump_never_types_without_a_known_shell() {
+        let mut p = CwdPump::new(true);
+        p.feed(b"[admin@MikroTik] > ");
+        p.set_shell(None);
+        assert_eq!(p.phase(), Phase::Done);
+        assert!(p.take_snippet().is_none());
+    }
+
+    #[test]
+    fn pump_waits_for_a_real_prompt() {
+        let ready = |out: &[u8]| {
+            let mut p = CwdPump::new(true);
+            p.set_shell(Some(ShellKind::Bash));
+            p.feed(out);
+            p.take_snippet().is_some()
+        };
+        assert!(ready(b"motd\r\nroot@old:~# "), "old bash without bracketed paste");
+        assert!(ready(b"\x1b[32mhost\x1b[0m $ \x1b[0m"), "coloured prompt");
+        assert!(!ready(b"Continue? [y/N] "), "a question is not a prompt");
+        assert!(!ready(b"loading modules...\r\n"));
+        assert!(!ready(b"\x1b[?2004h$ \x1b[?2004l\r\n"), "a command is running");
+        assert!(!ready(b"\x1b[?1049h\x1b[?2004h$ "), "full-screen program");
+    }
+
+    #[test]
+    fn pump_skips_the_hook_once_the_user_types() {
+        let mut p = CwdPump::new(true);
+        p.set_shell(Some(ShellKind::Bash));
+        p.feed(PROMPT);
+        p.user_input(b"\x1b[?1;2c"); // automatic terminal reply
+        assert_eq!(p.phase(), Phase::Waiting);
+        p.user_input(b"l");
+        assert!(p.take_snippet().is_none());
+        assert_eq!(p.phase(), Phase::Done);
+    }
+
+    #[test]
+    fn pump_give_up_returns_hidden_output() {
+        let mut p = CwdPump::new(true);
+        p.set_shell(Some(ShellKind::Bash));
+        p.feed(PROMPT);
+        p.take_snippet().unwrap();
+        assert!(p.feed(b"bash: syntax error\r\n").0.is_empty());
+        assert_eq!(p.give_up(), b"bash: syntax error\r\n".to_vec());
+        assert_eq!(p.feed(b"rest").0, b"rest".to_vec());
+    }
+
+    #[test]
+    fn pump_follow_off_passes_through_and_still_parses() {
+        let mut p = CwdPump::new(false);
+        p.set_shell(Some(ShellKind::Bash));
+        assert_eq!(p.feed(PROMPT).0, PROMPT.to_vec());
+        assert!(p.take_snippet().is_none());
+        assert_eq!(p.feed(b"\x1b]7;file://localhost/tmp\x07").1.as_deref(), Some("/tmp"));
     }
 }

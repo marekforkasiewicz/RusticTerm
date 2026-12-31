@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use russh_sftp::client::SftpSession;
+use russh_sftp::client::error::Error as SftpClientError;
+use russh_sftp::protocol::{FileAttributes, StatusCode};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -25,6 +27,20 @@ pub struct Entry {
     pub size: u64,
     /// Last-modified time in unix seconds; None when the server omits it.
     pub mtime: Option<i64>,
+    /// Raw st_mode word from the server (type bits included); None when the
+    /// server omits permissions. Display helpers mask with 0o7777 (T4).
+    pub mode: Option<u32>,
+}
+
+/// Metadata for one remote path — the properties modal's data source
+/// (T2, 0.6.0). `mode` carries the same raw st_mode contract as
+/// `Entry::mode`.
+#[derive(Clone, Debug, Serialize)]
+pub struct RemoteStat {
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime: Option<i64>,
+    pub mode: Option<u32>,
 }
 
 /// Progress of a single transfer (T4, 0.3.0). Emitted per chunk while a
@@ -83,16 +99,28 @@ fn emit_progress(
 }
 
 /// Pure mapping from raw SFTP facts to an `Entry` (pinned by `sftp_entry_mapping`).
-pub(crate) fn entry_from(name: &str, is_dir: bool, size: u64, mtime: Option<SystemTime>) -> Entry {
-    let mtime = mtime.map(|t| match t.duration_since(UNIX_EPOCH) {
-        Ok(d) => d.as_secs() as i64,
-        Err(e) => -(e.duration().as_secs() as i64),
-    });
+pub(crate) fn entry_from(
+    name: &str,
+    is_dir: bool,
+    size: u64,
+    mtime: Option<SystemTime>,
+    mode: Option<u32>,
+) -> Entry {
     Entry {
         name: name.to_string(),
         is_dir,
         size,
-        mtime,
+        mtime: mtime.map(sys_secs),
+        mode,
+    }
+}
+
+/// SystemTime → unix seconds; pre-epoch times map to negative seconds
+/// (pinned by `sftp_entry_mapping`).
+fn sys_secs(t: SystemTime) -> i64 {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => -(e.duration().as_secs() as i64),
     }
 }
 
@@ -117,6 +145,15 @@ fn join_remote(dir: &str, name: &str) -> String {
     } else {
         format!("{dir}/{name}")
     }
+}
+
+/// True when a client error means "the path is already gone". Mid-walk
+/// removals skip vanished entries instead of reporting them (design M4).
+fn is_vanished(e: &SftpClientError) -> bool {
+    matches!(
+        e,
+        SftpClientError::Status(s) if s.status_code == StatusCode::NoSuchFile
+    )
 }
 
 struct SftpConn {
@@ -215,6 +252,7 @@ impl SftpPool {
                     e.file_type().is_dir(),
                     md.len(),
                     md.modified().ok(),
+                    md.permissions,
                 )
             })
             .collect();
@@ -225,6 +263,170 @@ impl SftpPool {
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
         Ok(entries)
+    }
+
+    // --- T2 (0.6.0): file-panel ops (mkdir/rename/remove/stat/chmod/read) ---
+
+    /// Create a directory. The server decides what fails (exists, missing
+    /// parent, ...); the pool does not pre-stat — one round-trip less.
+    pub async fn mkdir(&self, id: Uuid, path: &str) -> anyhow::Result<()> {
+        let conn = self.get(id).await?;
+        let guard = conn.lock().await;
+        guard.sftp.create_dir(path).await?;
+        Ok(())
+    }
+
+    /// Move/rename a remote path. OpenSSH refuses to rename onto an existing
+    /// target, so `overwrite` (confirmed in the UI) parks the old target under
+    /// a temporary name first and deletes it only after the move succeeded; a
+    /// failed move puts it back. Directories are never replaced: that would
+    /// mean a hidden recursive delete.
+    pub async fn rename(
+        &self,
+        id: Uuid,
+        from: &str,
+        to: &str,
+        overwrite: bool,
+    ) -> anyhow::Result<()> {
+        if from == to {
+            return Ok(());
+        }
+        let conn = self.get(id).await?;
+        let guard = conn.lock().await;
+        let target = if overwrite {
+            guard.sftp.symlink_metadata(to).await.ok()
+        } else {
+            None
+        };
+        let Some(md) = target else {
+            guard.sftp.rename(from, to).await?;
+            return Ok(());
+        };
+        if md.is_dir() {
+            // rmdir succeeds only on an empty directory.
+            if guard.sftp.remove_dir(to).await.is_err() {
+                anyhow::bail!("{to}: directory is not empty, not replaced");
+            }
+            guard.sftp.rename(from, to).await?;
+            return Ok(());
+        }
+        let tag = Uuid::new_v4().simple().to_string();
+        let parked = format!("{to}.rusticterm-{}", &tag[..8]);
+        guard.sftp.rename(to, parked.as_str()).await?;
+        if let Err(e) = guard.sftp.rename(from, to).await {
+            if guard.sftp.rename(parked.as_str(), to).await.is_err() {
+                anyhow::bail!("{e}; the old file is kept as {parked}");
+            }
+            return Err(e.into());
+        }
+        guard.sftp.remove_file(parked.as_str()).await?;
+        Ok(())
+    }
+
+    /// Delete `path`. A file (or symlink) is unlinked; a directory is emptied
+    /// depth-first and then removed. Symlinks are unlinked AS LINKS — never
+    /// followed and never recursed into (the server's opendir would chase
+    /// them into trees outside the target). Mid-walk errors are collected so
+    /// one undeletable child does not strand the rest; the aggregated error
+    /// names every failure. Entries that vanished mid-walk are skipped.
+    pub async fn remove(&self, id: Uuid, path: &str) -> anyhow::Result<()> {
+        let conn = self.get(id).await?;
+        let guard = conn.lock().await;
+        // lstat, not stat: a symlink to a directory must lose only the link,
+        // never the contents of its target.
+        let md = guard.sftp.symlink_metadata(path).await?;
+        if !md.is_dir() {
+            guard.sftp.remove_file(path).await?;
+            return Ok(());
+        }
+        let mut errors: Vec<String> = Vec::new();
+        // Post-order DFS over an explicit stack: the (path, true) marker is
+        // pushed BEFORE the children, so it pops after them all and a
+        // directory is rmdir'd only once it is empty. Iterative on purpose —
+        // async recursion would need boxed futures and an invented depth cap.
+        let mut stack: Vec<(String, bool)> = vec![(path.to_string(), false)];
+        while let Some((dir, expanded)) = stack.pop() {
+            if expanded {
+                if let Err(e) = guard.sftp.remove_dir(dir.as_str()).await {
+                    if !is_vanished(&e) {
+                        errors.push(format!("{dir}: {e}"));
+                    }
+                }
+                continue;
+            }
+            stack.push((dir.clone(), true));
+            let entries = match guard.sftp.read_dir(dir.as_str()).await {
+                Ok(rd) => rd,
+                Err(e) => {
+                    if !is_vanished(&e) {
+                        errors.push(format!("{dir}: {e}"));
+                    }
+                    continue;
+                }
+            };
+            for entry in entries {
+                let child = join_remote(&dir, &entry.file_name().to_string());
+                if entry.file_type().is_symlink() || !entry.file_type().is_dir() {
+                    // File or symlink: unlink (symlinks are never recursed
+                    // into — see the method doc).
+                    if let Err(e) = guard.sftp.remove_file(child.as_str()).await {
+                        if !is_vanished(&e) {
+                            errors.push(format!("{child}: {e}"));
+                        }
+                    }
+                } else {
+                    stack.push((child, false));
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            anyhow::bail!(
+                "remove failed for {} path(s): {}",
+                errors.len(),
+                errors.join("; ")
+            )
+        }
+    }
+
+    /// Metadata for one remote path (the properties modal's data source).
+    pub async fn stat(&self, id: Uuid, path: &str) -> anyhow::Result<RemoteStat> {
+        let conn = self.get(id).await?;
+        let guard = conn.lock().await;
+        let md = guard.sftp.metadata(path).await?;
+        Ok(RemoteStat {
+            is_dir: md.is_dir(),
+            size: md.len(),
+            mtime: md.modified().ok().map(sys_secs),
+            mode: md.permissions,
+        })
+    }
+
+    /// Set the permission bits of `path` (the properties modal's Apply).
+    /// Only `mode` travels — timestamps and ownership are out of scope (no
+    /// chown in this product, design constraint).
+    pub async fn chmod(&self, id: Uuid, path: &str, mode: u32) -> anyhow::Result<()> {
+        let conn = self.get(id).await?;
+        let guard = conn.lock().await;
+        let mut attrs = FileAttributes::default();
+        attrs.permissions = Some(mode);
+        guard.sftp.set_metadata(path, attrs).await?;
+        Ok(())
+    }
+
+    /// Read a remote file fully into memory, capped: the size is stat'd
+    /// FIRST and anything above `max` is rejected without reading a byte
+    /// (M6 — the panel's edit buffer must not become a memory bomb).
+    pub async fn read(&self, id: Uuid, path: &str, max: u64) -> anyhow::Result<Vec<u8>> {
+        let conn = self.get(id).await?;
+        let guard = conn.lock().await;
+        let md = guard.sftp.metadata(path).await?;
+        let len = md.len();
+        if len > max {
+            anyhow::bail!("file too large: {len} bytes (max {max})");
+        }
+        Ok(guard.sftp.read(path).await?)
     }
 
     /// Download `remote` into the local directory `local_dir`, reporting
@@ -389,20 +591,24 @@ mod tests {
     #[test]
     fn sftp_entry_mapping() {
         let t = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let e = entry_from("notes.txt", false, 4096, Some(t));
+        // T2 (0.6.0): the fifth argument is the raw st_mode word (Entry.mode);
+        // None when the server omits permissions.
+        let e = entry_from("notes.txt", false, 4096, Some(t), Some(0o644));
         assert_eq!(e.name, "notes.txt");
         assert!(!e.is_dir);
         assert_eq!(e.size, 4096);
         assert_eq!(e.mtime, Some(1_700_000_000));
+        assert_eq!(e.mode, Some(0o644));
 
-        let d = entry_from("projects", true, 0, None);
+        let d = entry_from("projects", true, 0, None, None);
         assert_eq!(d.name, "projects");
         assert!(d.is_dir);
         assert_eq!(d.size, 0);
         assert_eq!(d.mtime, None);
+        assert_eq!(d.mode, None);
 
         // Pre-epoch timestamps map to negative seconds.
-        let neg = entry_from("old", false, 1, Some(UNIX_EPOCH - Duration::from_secs(5)));
+        let neg = entry_from("old", false, 1, Some(UNIX_EPOCH - Duration::from_secs(5)), None);
         assert_eq!(neg.mtime, Some(-5));
     }
 
@@ -439,8 +645,8 @@ mod tests {
     use russh::server::{Auth, ChannelOpenHandle, Msg, Server as _, Session};
     use russh::{Channel, ChannelId};
     use russh_sftp::protocol::{
-        Attrs, Data, File, FileAttributes, Handle as SftpFileHandle, Name, OpenFlags, Status,
-        StatusCode, SftpHandle, SftpString,
+        Attrs, Data, File, FileAttributes, FileMode, Handle as SftpFileHandle, Name, OpenFlags,
+        Status, StatusCode, SftpHandle, SftpString,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -468,10 +674,10 @@ mod tests {
     }
 
     /// In-memory SSH+SFTP test server: password auth for anything, one shared
-    /// HashMap<String, bytes> standing in for the remote filesystem.
+    /// TNode tree standing in for the remote filesystem.
     #[derive(Clone)]
     struct TestSftpServer {
-        fs: Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>>,
+        fs: Arc<std::sync::Mutex<TNode>>,
     }
 
     impl russh::server::Server for TestSftpServer {
@@ -485,7 +691,7 @@ mod tests {
     }
 
     struct TestSftpConn {
-        fs: Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>>,
+        fs: Arc<std::sync::Mutex<TNode>>,
         /// Session channels parked until a subsystem request claims one.
         chans: Arc<std::sync::Mutex<HashMap<ChannelId, Channel<Msg>>>>,
     }
@@ -539,7 +745,7 @@ mod tests {
     }
 
     struct TestSftpFs {
-        fs: Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>>,
+        fs: Arc<std::sync::Mutex<TNode>>,
         /// opendir handles whose listing has already been delivered once.
         listed: Arc<std::sync::Mutex<std::collections::HashSet<Vec<u8>>>>,
     }
@@ -581,8 +787,24 @@ mod tests {
                 || pflags.contains(OpenFlags::CREATE);
             let mut fs = self.fs.lock().unwrap();
             if writing {
-                fs.entry(name.clone()).or_default();
-            } else if !fs.contains_key(&name) {
+                // The leaf is created or reused; the parent chain must exist.
+                let (_, leaf) = split_path(&name);
+                if leaf.is_empty() || leaf == "." || leaf == ".." {
+                    return Err(StatusCode::Failure);
+                }
+                let node = parent_mut(&mut fs, &name).ok_or(StatusCode::NoSuchFile)?;
+                let entry = node
+                    .children
+                    .entry(leaf.to_string())
+                    .or_insert_with(|| TNode::new_file(Vec::new()));
+                if entry.is_dir || entry.symlink.is_some() {
+                    return Err(StatusCode::Failure); // not a plain file
+                }
+                // TRUNCATE (what the client's create() sends) empties the file.
+                if pflags.contains(OpenFlags::TRUNCATE) {
+                    entry.data.clear();
+                }
+            } else if resolve(&fs, &name).is_none() {
                 return Err(StatusCode::NoSuchFile);
             }
             drop(fs);
@@ -608,7 +830,10 @@ mod tests {
             len: u32,
         ) -> Result<Data, Self::Error> {
             let name = decode_test_handle(&handle);
-            let data = self.fs.lock().unwrap().get(&name).cloned().unwrap_or_default();
+            let fs = self.fs.lock().unwrap();
+            let data = resolve(&fs, &name)
+                .map(|n| n.data.clone())
+                .unwrap_or_default();
             let start = offset as usize;
             let out = if start >= data.len() {
                 Vec::new()
@@ -628,7 +853,9 @@ mod tests {
         ) -> Result<Status, Self::Error> {
             let name = decode_test_handle(&handle);
             let mut fs = self.fs.lock().unwrap();
-            let buf = fs.entry(name).or_default();
+            // open() validated (and created) the leaf; re-resolve mutably.
+            let node = resolve_mut(&mut fs, &name).ok_or(StatusCode::NoSuchFile)?;
+            let buf = &mut node.data;
             let start = offset as usize;
             let need = start + data.len();
             if buf.len() < need {
@@ -644,19 +871,11 @@ mod tests {
             handle: SftpHandle,
         ) -> Result<Attrs, Self::Error> {
             let name = decode_test_handle(&handle);
-            let len = self
-                .fs
-                .lock()
-                .unwrap()
-                .get(&name)
-                .map(|v| v.len() as u64)
-                .unwrap_or(0);
+            let fs = self.fs.lock().unwrap();
+            let node = resolve(&fs, &name).ok_or(StatusCode::NoSuchFile)?;
             Ok(Attrs {
                 id,
-                attrs: FileAttributes {
-                    size: Some(len),
-                    ..Default::default()
-                },
+                attrs: wire_attrs(node),
             })
         }
 
@@ -665,20 +884,23 @@ mod tests {
             id: u32,
             path: SftpString,
         ) -> Result<Attrs, Self::Error> {
-            let name = path;
-            let len = self
-                .fs
-                .lock()
-                .unwrap()
-                .get(&name)
-                .map(|v| v.len() as u64)
-                .unwrap_or(0);
+            let fs = self.fs.lock().unwrap();
+            // STAT follows symlinks (OpenSSH semantics): a dangling link is
+            // NoSuchFile, exactly like a missing path.
+            let node = resolve_following(&fs, &path).ok_or(StatusCode::NoSuchFile)?;
             Ok(Attrs {
                 id,
-                attrs: FileAttributes {
-                    size: Some(len),
-                    ..Default::default()
-                },
+                attrs: wire_attrs(node),
+            })
+        }
+
+        /// LSTAT reports the link itself.
+        async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
+            let fs = self.fs.lock().unwrap();
+            let node = resolve(&fs, &path).ok_or(StatusCode::NoSuchFile)?;
+            Ok(Attrs {
+                id,
+                attrs: wire_attrs(node),
             })
         }
 
@@ -687,6 +909,13 @@ mod tests {
             id: u32,
             path: SftpString,
         ) -> Result<SftpFileHandle, Self::Error> {
+            let fs = self.fs.lock().unwrap();
+            // OPENDIR follows symlinks, like the real servers do.
+            let node = resolve_following(&fs, &path).ok_or(StatusCode::NoSuchFile)?;
+            if !node.is_dir {
+                return Err(StatusCode::Failure); // ENOTDIR
+            }
+            drop(fs);
             Ok(SftpFileHandle {
                 id,
                 handle: SftpHandle::from(path.into_bytes()),
@@ -703,23 +932,160 @@ mod tests {
             if listed.contains(&key) {
                 return Err(StatusCode::Eof);
             }
-            listed.insert(key);
+            listed.insert(key.clone());
             drop(listed);
+            let path = String::from_utf8_lossy(&key).into_owned();
             let fs = self.fs.lock().unwrap();
-            let mut names: Vec<&String> = fs.keys().collect();
-            names.sort();
-            Ok(Name {
-                id,
-                files: names
-                    .into_iter()
-                    .map(|n| File::new(n.as_str(), FileAttributes::dummy()))
-                    .collect(),
-            })
+            let dir = resolve_following(&fs, &path)
+                .filter(|n| n.is_dir)
+                .ok_or(StatusCode::NoSuchFile)?;
+            // BTreeMap iteration is sorted; the client hides "." / ".." itself.
+            let files = dir
+                .children
+                .iter()
+                .map(|(name, node)| File::new(name.as_str(), wire_attrs(node)))
+                .collect();
+            Ok(Name { id, files })
+        }
+
+        // --- T1 (0.6.0): the ops handlers the SFTP file panel builds on ----
+
+        async fn mkdir(
+            &mut self,
+            id: u32,
+            path: SftpString,
+            attrs: FileAttributes,
+        ) -> Result<Status, Self::Error> {
+            let mut fs = self.fs.lock().unwrap();
+            let (parent_path, leaf) = split_path(&path);
+            if leaf.is_empty() || leaf == "." || leaf == ".." {
+                return Err(StatusCode::Failure);
+            }
+            let mode = attrs.permissions.map(|p| p & 0o7777).unwrap_or(0o755);
+            let parent = resolve_mut(&mut fs, parent_path).ok_or(StatusCode::NoSuchFile)?;
+            if parent.children.contains_key(leaf) {
+                return Err(StatusCode::Failure);
+            }
+            parent.children.insert(
+                leaf.to_string(),
+                TNode {
+                    is_dir: true,
+                    mode,
+                    ..Default::default()
+                },
+            );
+            Ok(test_status(id))
+        }
+
+        async fn rmdir(&mut self, id: u32, path: SftpString) -> Result<Status, Self::Error> {
+            let mut fs = self.fs.lock().unwrap();
+            let node = resolve(&fs, &path).ok_or(StatusCode::NoSuchFile)?;
+            if node.symlink.is_some() || !node.is_dir {
+                return Err(StatusCode::Failure); // rmdir never follows links
+            }
+            if !node.children.is_empty() {
+                // russh-sftp 4.0.0 has no DirectoryNotEmpty variant — Failure
+                // is the catch-all OpenSSH itself uses for this case.
+                return Err(StatusCode::Failure);
+            }
+            let (parent_path, leaf) = split_path(&path);
+            let parent = resolve_mut(&mut fs, parent_path).ok_or(StatusCode::NoSuchFile)?;
+            parent.children.remove(leaf);
+            Ok(test_status(id))
+        }
+
+        async fn remove(&mut self, id: u32, filename: SftpString) -> Result<Status, Self::Error> {
+            let mut fs = self.fs.lock().unwrap();
+            let node = resolve(&fs, &filename).ok_or(StatusCode::NoSuchFile)?;
+            if node.is_dir {
+                return Err(StatusCode::Failure); // REMOVE never removes directories
+            }
+            if node.locked {
+                return Err(StatusCode::Failure); // EACCES/EPERM simulation (T2)
+            }
+            // Symlinks are unlinked AS LINKS — the target survives.
+            let (parent_path, leaf) = split_path(&filename);
+            let parent = resolve_mut(&mut fs, parent_path).ok_or(StatusCode::NoSuchFile)?;
+            parent.children.remove(leaf);
+            Ok(test_status(id))
+        }
+
+        async fn rename(
+            &mut self,
+            id: u32,
+            oldpath: SftpString,
+            newpath: SftpString,
+        ) -> Result<Status, Self::Error> {
+            let mut fs = self.fs.lock().unwrap();
+            // Cycle guard: a directory may not move into its own subtree.
+            if newpath.starts_with(&format!("{oldpath}/")) {
+                return Err(StatusCode::Failure);
+            }
+            let (old_parent_path, old_leaf) = split_path(&oldpath);
+            let (new_parent_path, new_leaf) = split_path(&newpath);
+
+            // Take the source out first; every failure path below puts it back.
+            let node = resolve_mut(&mut fs, old_parent_path)
+                .and_then(|p| p.children.remove(old_leaf))
+                .ok_or(StatusCode::NoSuchFile)?;
+
+            // Validate the destination before committing the move.
+            let dest_bad = if new_leaf.is_empty() || new_leaf == "." || new_leaf == ".." {
+                Some(StatusCode::Failure)
+            } else if let Some(parent) = resolve(&fs, new_parent_path) {
+                // Like OpenSSH: an existing target is refused.
+                parent.children.get(new_leaf).map(|_| StatusCode::Failure)
+            } else {
+                None // parent missing: the commit below reports NoSuchFile
+            };
+            if let Some(code) = dest_bad {
+                resolve_mut(&mut fs, old_parent_path)
+                    .expect("source parent existed moments ago")
+                    .children
+                    .insert(old_leaf.to_string(), node);
+                return Err(code);
+            }
+
+            match resolve_mut(&mut fs, new_parent_path) {
+                Some(parent) => {
+                    parent.children.insert(new_leaf.to_string(), node);
+                    Ok(test_status(id))
+                }
+                None => {
+                    resolve_mut(&mut fs, old_parent_path)
+                        .expect("source parent existed moments ago")
+                        .children
+                        .insert(old_leaf.to_string(), node);
+                    Err(StatusCode::NoSuchFile)
+                }
+            }
+        }
+
+        async fn setstat(
+            &mut self,
+            id: u32,
+            path: SftpString,
+            attrs: FileAttributes,
+        ) -> Result<Status, Self::Error> {
+            let mut fs = self.fs.lock().unwrap();
+            // SETSTAT follows symlinks (OpenSSH semantics): mutate the link's
+            // target (root-relative for this test server's simplicity). Only
+            // permissions are in scope — the ops surface chmod's; resizing the
+            // in-memory buffer or faking atime/mtime would add noise.
+            let effective = match resolve(&fs, &path) {
+                Some(n) => n.symlink.clone().unwrap_or_else(|| path.clone()),
+                None => path.clone(),
+            };
+            let node = resolve_mut(&mut fs, &effective).ok_or(StatusCode::NoSuchFile)?;
+            if let Some(p) = attrs.permissions {
+                node.mode = p & 0o7777;
+            }
+            Ok(test_status(id))
         }
     }
 
     /// Start the in-memory SSH+SFTP server on an ephemeral port.
-    async fn start_sftp_test_server(fs: Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>>) -> u16 {
+    async fn start_sftp_test_server(fs: Arc<std::sync::Mutex<TNode>>) -> u16 {
         let mut config = russh::server::Config::default();
         config.keys = vec![decode_secret_key(TEST_KEY_PEM, None).unwrap()];
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -757,12 +1123,11 @@ mod tests {
 
     #[tokio::test]
     async fn sftp_download_progress_totals() {
-        let fs: Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>> =
-            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let fs: Arc<std::sync::Mutex<TNode>> =
+            Arc::new(std::sync::Mutex::new(TNode::new_dir()));
         {
-            let mut g = fs.lock().unwrap();
             let content: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
-            g.insert("big.bin".into(), content);
+            seed_file(&fs, "big.bin", &content);
         }
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
@@ -814,15 +1179,9 @@ mod tests {
 
     #[tokio::test]
     async fn sftp_download_cancel_midway() {
-        let fs: Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>> =
-            Arc::new(std::sync::Mutex::new(HashMap::new()));
-        {
-            let mut g = fs.lock().unwrap();
-            g.insert(
-                "huge.bin".into(),
-                vec![7u8; 4 * 1024 * 1024], // 4 MiB — plenty of chunks
-            );
-        }
+        let fs: Arc<std::sync::Mutex<TNode>> =
+            Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_file(&fs, "huge.bin", &vec![7u8; 4 * 1024 * 1024]); // 4 MiB — plenty of chunks
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
         let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
@@ -862,8 +1221,8 @@ mod tests {
 
     #[tokio::test]
     async fn sftp_upload_data_progress_and_cancel() {
-        let fs: Arc<std::sync::Mutex<HashMap<String, Vec<u8>>>> =
-            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let fs: Arc<std::sync::Mutex<TNode>> =
+            Arc::new(std::sync::Mutex::new(TNode::new_dir()));
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
         let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
@@ -887,7 +1246,7 @@ mod tests {
         assert_eq!(last.kind, "upload");
         assert_eq!(last.transfer, "tok-up");
         drop(evs);
-        let landed = fs.lock().unwrap().get("up.bin").cloned().unwrap();
+        let landed = find_file(&fs, "up.bin").expect("upload must land on the tree");
         assert_eq!(landed, data);
 
         // Cancel path: fresh connection, cancel after the first event.
@@ -911,5 +1270,699 @@ mod tests {
         let evs2 = events2.lock().unwrap();
         assert_eq!(evs2.last().unwrap().state, "cancelled");
         assert!(evs2.last().unwrap().done < 200_000);
+    }
+
+    // =========================================================================
+    // T1 (0.6.0): path-aware test filesystem — tree semantics + the five
+    // ops handlers (mkdir / rmdir / remove / rename / setstat). Everything
+    // drives the in-process server through the real russh-sftp client, so
+    // the full protocol path (packet encode -> handler -> packet) is what
+    // gets tested; hermetic, no :2222.
+    // =========================================================================
+    use russh_sftp::client::error::Error as SftpClientError;
+    use std::collections::BTreeMap;
+
+    /// Fixed mtime stamped into every FileAttributes the test server sends —
+    /// deterministic listings without reading a clock.
+    const TEST_MTIME: u32 = 1_700_000_000;
+
+    /// One node of the test tree. `mode` holds pure permission bits
+    /// (0o644 file / 0o755 dir); the type bits (DIR/LNK/REG) are OR-ed in
+    /// only when attrs go on the wire, mirroring how OpenSSH reports st_mode.
+    #[derive(Default, Clone)]
+    struct TNode {
+        data: Vec<u8>,
+        is_dir: bool,
+        mode: u32,
+        symlink: Option<String>,
+        /// Test-only EACCES/EPERM simulation: the remove handler refuses
+        /// locked nodes (T2's aggregation test needs a mid-walk failure).
+        locked: bool,
+        children: BTreeMap<String, TNode>,
+    }
+
+    impl TNode {
+        fn new_file(data: Vec<u8>) -> Self {
+            Self {
+                data,
+                mode: 0o644,
+                ..Default::default()
+            }
+        }
+        fn new_dir() -> Self {
+            Self {
+                is_dir: true,
+                mode: 0o755,
+                ..Default::default()
+            }
+        }
+        fn new_symlink(target: &str) -> Self {
+            Self {
+                symlink: Some(target.to_string()),
+                mode: 0o777,
+                ..Default::default()
+            }
+        }
+    }
+
+    /// Split a path into (parent, leaf); an empty parent means the start node.
+    fn split_path(path: &str) -> (&str, &str) {
+        match path.rsplit_once('/') {
+            Some((p, l)) => (p, l),
+            None => ("", path),
+        }
+    }
+
+    /// Resolve `path` from `node`: skip ""/"." components, pop on ".."
+    /// (clamped at the start node), walk children. None when a component is
+    /// missing or an intermediate node is not a directory.
+    fn resolve<'a>(node: &'a TNode, path: &str) -> Option<&'a TNode> {
+        let mut stack: Vec<&'a TNode> = vec![node];
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    if stack.len() > 1 {
+                        stack.pop();
+                    }
+                }
+                name => {
+                    let cur = *stack.last()?;
+                    stack.push(cur.children.get(name)?);
+                }
+            }
+        }
+        stack.last().copied()
+    }
+
+    /// Mutable twin of [`resolve`]. Documented divergence: ".." clamps at the
+    /// start node and never pops mid-walk — every mutating call the client
+    /// makes (SftpPool ops, create/open/write) carries clean paths, and a
+    /// mutable parent stack is not borrow-safe without parent pointers.
+    fn resolve_mut<'a>(node: &'a mut TNode, path: &str) -> Option<&'a mut TNode> {
+        let mut cur = node;
+        for part in path.split('/') {
+            match part {
+                "" | "." | ".." => {}
+                name => {
+                    cur = cur.children.get_mut(name)?;
+                }
+            }
+        }
+        Some(cur)
+    }
+
+    /// Mutable parent of `path` — the node a create/remove/rename acts in.
+    fn parent_mut<'a>(node: &'a mut TNode, path: &str) -> Option<&'a mut TNode> {
+        let (parent, _) = split_path(path);
+        resolve_mut(node, parent)
+    }
+
+    // --- seeding / inspection helpers ---------------------------------------
+
+    fn seed_file(fs: &Arc<std::sync::Mutex<TNode>>, path: &str, data: &[u8]) {
+        let mut root = fs.lock().unwrap();
+        let (parent, leaf) = split_path(path);
+        let node = resolve_mut(&mut root, parent).expect("seed: parent must exist");
+        node.children.insert(leaf.to_string(), TNode::new_file(data.to_vec()));
+    }
+
+    fn seed_dir(fs: &Arc<std::sync::Mutex<TNode>>, path: &str) {
+        let mut root = fs.lock().unwrap();
+        let (parent, leaf) = split_path(path);
+        let node = resolve_mut(&mut root, parent).expect("seed: parent must exist");
+        node.children.insert(leaf.to_string(), TNode::new_dir());
+    }
+
+    fn seed_symlink(fs: &Arc<std::sync::Mutex<TNode>>, path: &str, target: &str) {
+        let mut root = fs.lock().unwrap();
+        let (parent, leaf) = split_path(path);
+        let node = resolve_mut(&mut root, parent).expect("seed: parent must exist");
+        node.children.insert(leaf.to_string(), TNode::new_symlink(target));
+    }
+
+    /// Mark an existing node undeletable — EACCES/EPERM stand-in for the
+    /// remove handler (test-only; see TNode::locked).
+    fn protect_file(fs: &Arc<std::sync::Mutex<TNode>>, path: &str) {
+        let mut root = fs.lock().unwrap();
+        resolve_mut(&mut root, path)
+            .expect("protect: node must exist")
+            .locked = true;
+    }
+
+    /// File bytes back out of the tree (None when missing or not a plain file).
+    fn find_file(fs: &Arc<std::sync::Mutex<TNode>>, path: &str) -> Option<Vec<u8>> {
+        let root = fs.lock().unwrap();
+        resolve(&root, path)
+            .filter(|n| !n.is_dir && n.symlink.is_none())
+            .map(|n| n.data.clone())
+    }
+
+    /// True when any node sits at `path` (files, dirs, links alike).
+    fn exists(fs: &Arc<std::sync::Mutex<TNode>>, path: &str) -> bool {
+        let root = fs.lock().unwrap();
+        resolve(&root, path).is_some()
+    }
+
+    /// STAT/OPENDIR semantics: resolve, then follow a symlink in the FINAL
+    /// component to its target (targets are root-relative in this server).
+    /// Intermediate components are not chased — T1 only exercises top-level
+    /// links, and a bounded hop count keeps a self-referencing link harmless.
+    fn resolve_following<'a>(node: &'a TNode, path: &str) -> Option<&'a TNode> {
+        let mut cur = resolve(node, path)?;
+        for _ in 0..8 {
+            match cur.symlink.as_deref() {
+                Some(target) => cur = resolve(node, target)?,
+                None => break,
+            }
+        }
+        Some(cur)
+    }
+
+    /// A node's on-the-wire attributes: pure permission bits OR-ed with the
+    /// type bits (DIR/LNK/REG) — the client's file_type() reads those bits,
+    /// so omitting them would make every entry look like a file.
+    fn wire_attrs(node: &TNode) -> FileAttributes {
+        let type_bits = if node.symlink.is_some() {
+            FileMode::LNK
+        } else if node.is_dir {
+            FileMode::DIR
+        } else {
+            FileMode::REG
+        };
+        FileAttributes {
+            size: Some(node.data.len() as u64),
+            permissions: Some(node.mode | type_bits.bits()),
+            mtime: Some(TEST_MTIME),
+            ..Default::default()
+        }
+    }
+
+    // --- client + error helpers ----------------------------------------------
+
+    /// Raw russh+SFTP client straight to the test server — T1 lands before
+    /// T2's pool methods, so the ops are driven through the protocol layer.
+    async fn raw_sftp(port: u16) -> (ssh::SshHandle, SftpSession) {
+        let handle = ssh::connect_stream(
+            "127.0.0.1",
+            port,
+            "u",
+            &SshAuth::Password("pw".into()),
+            &auto_accept_hostkeys(),
+            None,
+        )
+        .await
+        .expect("test server reachable");
+        let channel = handle.channel_open_session().await.expect("session channel");
+        channel.request_subsystem(true, "sftp").await.expect("sftp subsystem");
+        let stream = Box::pin(channel.into_stream());
+        let sftp = SftpSession::new(stream).await.expect("sftp session");
+        (handle, sftp)
+    }
+
+    /// The status code of a failed client op (panics on a non-status error).
+    fn status_of(e: SftpClientError) -> StatusCode {
+        match e {
+            SftpClientError::Status(s) => s.status_code,
+            other => panic!("expected a status error, got {other:?}"),
+        }
+    }
+
+    /// (name, is_dir, is_symlink) of every entry in a directory listing.
+    async fn listing(sftp: &SftpSession, path: &str) -> Vec<(String, bool, bool)> {
+        sftp.read_dir(path)
+            .await
+            .expect("read_dir")
+            .map(|e| {
+                (
+                    e.file_name().to_string(),
+                    e.file_type().is_dir(),
+                    e.file_type().is_symlink(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn testfs_mkdir_creates_dir() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let (_h, sftp) = raw_sftp(port).await;
+
+        sftp.create_dir("d1").await.expect("mkdir ok");
+
+        // stat reports a directory with the default 0o755 mode ...
+        let md = sftp.metadata("d1").await.expect("stat d1");
+        assert!(md.is_dir(), "mkdir target must stat as a dir");
+        assert_eq!(
+            md.permissions.expect("permissions present") & 0o7777,
+            0o755,
+            "default dir mode"
+        );
+
+        // ... and the root listing carries it with dir type bits.
+        let names = listing(&sftp, ".").await;
+        assert!(
+            names.iter().any(|(n, d, _)| n == "d1" && *d),
+            "readdir must list d1 as a dir: {names:?}"
+        );
+
+        // mkdir on an existing path fails.
+        let err = sftp.create_dir("d1").await.expect_err("mkdir twice must fail");
+        assert_eq!(status_of(err), StatusCode::Failure);
+    }
+
+    #[tokio::test]
+    async fn testfs_rmdir_empty_only() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_dir(&fs, "empty");
+        seed_dir(&fs, "full");
+        seed_file(&fs, "full/inner.txt", b"x");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let (_h, sftp) = raw_sftp(port).await;
+
+        sftp.remove_dir("empty").await.expect("rmdir empty ok");
+        assert!(
+            !exists(&fs, "empty"),
+            "rmdir must remove the dir from the tree"
+        );
+        assert_eq!(
+            status_of(sftp.metadata("empty").await.expect_err("gone")),
+            StatusCode::NoSuchFile
+        );
+
+        // Non-empty: russh-sftp 4.0.0 has no DirectoryNotEmpty variant —
+        // Failure is the catch-all OpenSSH itself uses for this case.
+        let err = sftp
+            .remove_dir("full")
+            .await
+            .expect_err("rmdir non-empty must fail");
+        assert_eq!(status_of(err), StatusCode::Failure);
+        assert!(
+            exists(&fs, "full/inner.txt"),
+            "failed rmdir must not delete contents"
+        );
+
+        let err = sftp
+            .remove_dir("missing")
+            .await
+            .expect_err("rmdir missing must fail");
+        assert_eq!(status_of(err), StatusCode::NoSuchFile);
+    }
+
+    #[tokio::test]
+    async fn testfs_remove_file() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_file(&fs, "f.txt", b"content");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let (_h, sftp) = raw_sftp(port).await;
+
+        sftp.remove_file("f.txt").await.expect("remove ok");
+        assert!(
+            !exists(&fs, "f.txt"),
+            "file must be gone from the tree"
+        );
+
+        let err = sftp
+            .remove_file("f.txt")
+            .await
+            .expect_err("remove twice must fail");
+        assert_eq!(status_of(err), StatusCode::NoSuchFile);
+
+        // A directory is not removable via REMOVE.
+        seed_dir(&fs, "d");
+        let err = sftp.remove_file("d").await.expect_err("remove dir must fail");
+        assert_eq!(status_of(err), StatusCode::Failure);
+    }
+
+    #[tokio::test]
+    async fn testfs_rename_moves_and_refuses_existing() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_file(&fs, "a.txt", b"AAA");
+        seed_file(&fs, "b.txt", b"BBB");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let (_h, sftp) = raw_sftp(port).await;
+
+        // Move: content travels, source disappears.
+        sftp.rename("a.txt", "c.txt").await.expect("rename ok");
+        assert_eq!(find_file(&fs, "c.txt").as_deref(), Some(&b"AAA"[..]));
+        assert!(find_file(&fs, "a.txt").is_none());
+
+        // Existing target: refused like OpenSSH does, nothing changes.
+        assert!(sftp.rename("c.txt", "b.txt").await.is_err());
+        assert_eq!(find_file(&fs, "b.txt").as_deref(), Some(&b"BBB"[..]));
+        assert_eq!(find_file(&fs, "c.txt").as_deref(), Some(&b"AAA"[..]));
+
+        // Missing source.
+        let err = sftp
+            .rename("nope.txt", "x")
+            .await
+            .expect_err("rename missing must fail");
+        assert_eq!(status_of(err), StatusCode::NoSuchFile);
+    }
+
+    #[tokio::test]
+    async fn testfs_setstat_updates_permissions() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_file(&fs, "f.txt", b"x");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let (_h, sftp) = raw_sftp(port).await;
+
+        let mut attrs = FileAttributes::default();
+        attrs.permissions = Some(0o600);
+        sftp.set_metadata("f.txt", attrs)
+            .await
+            .expect("setstat ok");
+
+        let md = sftp.metadata("f.txt").await.expect("stat after setstat");
+        assert_eq!(
+            md.permissions.expect("permissions present") & 0o7777,
+            0o600,
+            "setstat mode must stick (type bits masked off)"
+        );
+    }
+
+    #[tokio::test]
+    async fn testfs_symlink_listed_and_unlinked() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_file(&fs, "target.txt", b"T");
+        seed_symlink(&fs, "link", "target.txt");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let (_h, sftp) = raw_sftp(port).await;
+
+        // The listing carries the symlink type bit ...
+        let names = listing(&sftp, ".").await;
+        assert!(
+            names.iter().any(|(n, _, s)| n == "link" && *s),
+            "symlink must list with symlink type: {names:?}"
+        );
+
+        // ... REMOVE unlinks the link only; the target survives.
+        sftp.remove_file("link").await.expect("unlink ok");
+        assert!(!exists(&fs, "link"), "link must be gone");
+        assert_eq!(
+            find_file(&fs, "target.txt").as_deref(),
+            Some(&b"T"[..]),
+            "target must survive the unlink"
+        );
+    }
+
+    #[tokio::test]
+    async fn testfs_path_normalization() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_dir(&fs, "a");
+        seed_file(&fs, "a/b.txt", b"NESTED");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let (_h, sftp) = raw_sftp(port).await;
+
+        // Redundant separators / dot components resolve to the same node ...
+        let md = sftp
+            .metadata("/./a//b.txt")
+            .await
+            .expect("normalized stat");
+        assert_eq!(md.len(), 6);
+        let content = sftp
+            .read("/./a//b.txt")
+            .await
+            .expect("normalized read");
+        assert_eq!(content, b"NESTED");
+
+        // ... and ".." cannot escape the root: it resolves against it.
+        let err = sftp
+            .metadata("../escape")
+            .await
+            .expect_err("escape must fail");
+        assert_eq!(status_of(err), StatusCode::NoSuchFile);
+
+        // "a/../a/b.txt" walks back down into the same tree.
+        let md2 = sftp
+            .metadata("a/../a/b.txt")
+            .await
+            .expect("dot-dot walk");
+        assert_eq!(md2.len(), 6);
+    }
+
+    // =========================================================================
+    // T2 (0.6.0): pool ops round-trip — mkdir/rename/remove/stat/chmod/read
+    // through SftpPool against the in-process server (same harness as the
+    // 0.3.0 progress tests).
+    // =========================================================================
+
+    #[tokio::test]
+    async fn sftp_ops_mkdir() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let pool = SftpPool::default();
+        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+
+        pool.mkdir(id, "newdir").await.expect("mkdir ok");
+
+        let st = pool.stat(id, "newdir").await.expect("stat newdir");
+        assert!(st.is_dir, "mkdir target must stat as a dir");
+        assert_eq!(st.mode.map(|m| m & 0o7777), Some(0o755), "default dir mode");
+
+        // The listing carries it as a directory.
+        let names = pool.list(id, None).await.unwrap();
+        assert!(
+            names.iter().any(|e| e.name == "newdir" && e.is_dir),
+            "readdir must list newdir as a dir: {names:?}"
+        );
+
+        // mkdir on an existing path fails.
+        assert!(pool.mkdir(id, "newdir").await.is_err());
+
+        pool.close(id).await;
+    }
+
+    #[tokio::test]
+    async fn sftp_ops_rename_incl_overwrite() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_file(&fs, "a.txt", b"AAA");
+        seed_file(&fs, "b.txt", b"BBB");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let pool = SftpPool::default();
+        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+
+        // Move: content travels, source disappears.
+        pool.rename(id, "a.txt", "c.txt", false).await.expect("rename ok");
+        assert_eq!(find_file(&fs, "c.txt").as_deref(), Some(&b"AAA"[..]));
+        assert!(find_file(&fs, "a.txt").is_none());
+
+        // Existing target without consent: refused, both files intact.
+        assert!(pool.rename(id, "c.txt", "b.txt", false).await.is_err());
+        assert_eq!(find_file(&fs, "b.txt").as_deref(), Some(&b"BBB"[..]));
+
+        // A failed move with consent must not lose the old target.
+        assert!(pool.rename(id, "nope.txt", "b.txt", true).await.is_err());
+        assert_eq!(find_file(&fs, "b.txt").as_deref(), Some(&b"BBB"[..]));
+
+        // Onto itself: a no-op, never a delete.
+        pool.rename(id, "b.txt", "b.txt", true).await.expect("no-op");
+        assert_eq!(find_file(&fs, "b.txt").as_deref(), Some(&b"BBB"[..]));
+
+        // Replace with consent; no parked leftovers.
+        pool.rename(id, "c.txt", "b.txt", true).await.expect("replace ok");
+        assert_eq!(find_file(&fs, "b.txt").as_deref(), Some(&b"AAA"[..]));
+        assert!(find_file(&fs, "c.txt").is_none());
+        assert_eq!(pool.list(id, Some("/")).await.unwrap().len(), 1);
+
+        // A non-empty directory is never replaced.
+        seed_dir(&fs, "d");
+        seed_file(&fs, "d/keep.txt", b"K");
+        assert!(pool.rename(id, "b.txt", "d", true).await.is_err());
+        assert_eq!(find_file(&fs, "d/keep.txt").as_deref(), Some(&b"K"[..]));
+
+        // Missing source fails.
+        assert!(pool.rename(id, "nope.txt", "x", false).await.is_err());
+
+        pool.close(id).await;
+    }
+
+    #[tokio::test]
+    async fn sftp_ops_remove_file() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_file(&fs, "f.txt", b"content");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let pool = SftpPool::default();
+        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+
+        pool.remove(id, "f.txt").await.expect("remove ok");
+        assert!(!exists(&fs, "f.txt"), "file must be gone from the tree");
+
+        // Removing twice fails (NoSuchFile).
+        assert!(pool.remove(id, "f.txt").await.is_err());
+
+        pool.close(id).await;
+    }
+
+    #[tokio::test]
+    async fn sftp_ops_remove_dir_recursive() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_file(&fs, "outside.txt", b"KEEP");
+        seed_dir(&fs, "d");
+        seed_file(&fs, "d/inner.txt", b"NESTED");
+        seed_dir(&fs, "d/sub");
+        seed_file(&fs, "d/sub/deep.txt", b"DEEP");
+        // A symlink INSIDE the tree pointing outside it: the walk must unlink
+        // the link and never chase it (opendir would follow into the target).
+        seed_symlink(&fs, "d/link", "outside.txt");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let pool = SftpPool::default();
+        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+
+        pool.remove(id, "d").await.expect("recursive remove ok");
+
+        assert!(!exists(&fs, "d"), "the whole tree must be gone");
+        assert_eq!(
+            find_file(&fs, "outside.txt").as_deref(),
+            Some(&b"KEEP"[..]),
+            "the symlink target outside the tree must survive"
+        );
+
+        // Removing the gone tree fails.
+        assert!(pool.remove(id, "d").await.is_err());
+
+        pool.close(id).await;
+    }
+
+    /// Deleting a symlink that points at a directory removes ONLY the link.
+    #[tokio::test]
+    async fn sftp_ops_remove_symlink_to_dir_keeps_target() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_dir(&fs, "data");
+        seed_file(&fs, "data/keep.txt", b"KEEP");
+        seed_symlink(&fs, "link", "data");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let pool = SftpPool::default();
+        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+
+        pool.remove(id, "link").await.expect("unlink ok");
+        assert!(!exists(&fs, "link"));
+        assert_eq!(find_file(&fs, "data/keep.txt").as_deref(), Some(&b"KEEP"[..]));
+
+        pool.close(id).await;
+    }
+
+    #[tokio::test]
+    async fn sftp_ops_remove_aggregates_permission_errors() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_dir(&fs, "d");
+        // Sort order puts both locked files BEFORE the free one: if the walk
+        // continues past a failure (it must), z-free.txt still gets removed.
+        seed_file(&fs, "d/a-lock1.txt", b"x");
+        seed_file(&fs, "d/a-lock2.txt", b"y");
+        seed_file(&fs, "d/z-free.txt", b"ok");
+        protect_file(&fs, "d/a-lock1.txt");
+        protect_file(&fs, "d/a-lock2.txt");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let pool = SftpPool::default();
+        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+
+        let err = pool
+            .remove(id, "d")
+            .await
+            .expect_err("locked children must fail the remove");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("a-lock1.txt"),
+            "aggregated error must name the first failure: {msg}"
+        );
+        assert!(
+            msg.contains("a-lock2.txt"),
+            "aggregated error must name the second failure: {msg}"
+        );
+
+        // Collect-and-continue: the free child is gone despite the earlier
+        // failures; the locked ones and their parent remain.
+        assert!(!exists(&fs, "d/z-free.txt"), "the walk must continue past errors");
+        assert!(exists(&fs, "d/a-lock1.txt"));
+        assert!(exists(&fs, "d/a-lock2.txt"));
+        assert!(exists(&fs, "d"), "the parent must remain (still not empty)");
+
+        pool.close(id).await;
+    }
+
+    #[tokio::test]
+    async fn sftp_ops_stat() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_file(&fs, "f.txt", b"0123456789");
+        seed_dir(&fs, "d");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let pool = SftpPool::default();
+        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+
+        let st = pool.stat(id, "f.txt").await.expect("stat file");
+        assert!(!st.is_dir);
+        assert_eq!(st.size, 10);
+        assert_eq!(st.mode.map(|m| m & 0o7777), Some(0o644), "seeded file mode");
+        assert_eq!(
+            st.mtime,
+            Some(TEST_MTIME as i64),
+            "the test server stamps a fixed mtime"
+        );
+
+        let sd = pool.stat(id, "d").await.expect("stat dir");
+        assert!(sd.is_dir);
+        assert_eq!(sd.mode.map(|m| m & 0o7777), Some(0o755), "seeded dir mode");
+
+        assert!(pool.stat(id, "missing").await.is_err());
+
+        pool.close(id).await;
+    }
+
+    #[tokio::test]
+    async fn sftp_ops_chmod_roundtrip() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_file(&fs, "f.txt", b"x");
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let pool = SftpPool::default();
+        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+
+        pool.chmod(id, "f.txt", 0o600).await.expect("chmod ok");
+        let st = pool.stat(id, "f.txt").await.expect("stat after chmod");
+        assert_eq!(
+            st.mode.map(|m| m & 0o7777),
+            Some(0o600),
+            "the new mode must stick"
+        );
+
+        pool.chmod(id, "f.txt", 0o755).await.expect("chmod back ok");
+        let st = pool.stat(id, "f.txt").await.expect("stat after chmod back");
+        assert_eq!(st.mode.map(|m| m & 0o7777), Some(0o755));
+
+        assert!(pool.chmod(id, "missing", 0o644).await.is_err());
+
+        pool.close(id).await;
+    }
+
+    #[tokio::test]
+    async fn sftp_ops_read_cap() {
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        seed_file(&fs, "f.txt", b"0123456789"); // 10 bytes
+        let port = start_sftp_test_server(Arc::clone(&fs)).await;
+        let pool = SftpPool::default();
+        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+
+        // Cap below the size: rejected, and the message carries the ACTUAL
+        // size and the cap (M6 — stat-first, so no full read happens first).
+        let err = pool.read(id, "f.txt", 5).await.expect_err("over cap must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("file too large"), "message names the condition: {msg}");
+        assert!(msg.contains("10 bytes"), "message carries the actual size: {msg}");
+        assert!(msg.contains("max 5"), "message carries the cap: {msg}");
+
+        // At the cap and beyond: the full content comes back.
+        assert_eq!(
+            pool.read(id, "f.txt", 10).await.expect("read at cap"),
+            b"0123456789"
+        );
+        assert_eq!(
+            pool.read(id, "f.txt", 99).await.expect("read well over cap"),
+            b"0123456789"
+        );
+
+        assert!(pool.read(id, "missing", 10).await.is_err());
+
+        pool.close(id).await;
     }
 }

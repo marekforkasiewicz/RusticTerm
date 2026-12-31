@@ -21,7 +21,7 @@ use known_hosts::KnownHosts;
 use manager::{AuthPromptRequest, HostKeyRequest, ManagerEvents, TerminalManager};
 use sessions::{Session, SessionSpec, SerialPortInfo, Settings, Store};
 use scrollback::ScrollbackStore;
-use sftp::{Entry, SftpPool, SftpProgress};
+use sftp::{Entry, RemoteStat, SftpPool, SftpProgress};
 
 pub struct AppState {
     pub store: Arc<Store>,
@@ -428,6 +428,96 @@ async fn sftp_close(state: State<'_, AppState>, id: String) -> Result<(), String
     Ok(())
 }
 
+// --- T2 (0.6.0): file-panel ops backing the mkdir/rename/delete/properties
+// UI. All mirror the sftp_list pattern: parse the pool id, delegate, stringify
+// the error. ------------------------------------------------------------------
+
+#[tauri::command]
+async fn sftp_mkdir(state: State<'_, AppState>, id: String, path: String) -> Result<(), String> {
+    let id = parse_sftp_id(&id)?;
+    state
+        .sftp
+        .mkdir(id, &path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sftp_rename(
+    state: State<'_, AppState>,
+    id: String,
+    from: String,
+    to: String,
+    overwrite: bool,
+) -> Result<(), String> {
+    let id = parse_sftp_id(&id)?;
+    state
+        .sftp
+        .rename(id, &from, &to, overwrite)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Delete a file or directory (directories recursively; symlinks are
+/// unlinked as links). The error string names every path that failed.
+#[tauri::command]
+async fn sftp_remove(state: State<'_, AppState>, id: String, path: String) -> Result<(), String> {
+    let id = parse_sftp_id(&id)?;
+    state
+        .sftp
+        .remove(id, &path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sftp_stat(
+    state: State<'_, AppState>,
+    id: String,
+    path: String,
+) -> Result<RemoteStat, String> {
+    let id = parse_sftp_id(&id)?;
+    state
+        .sftp
+        .stat(id, &path)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sftp_chmod(
+    state: State<'_, AppState>,
+    id: String,
+    path: String,
+    mode: u32,
+) -> Result<(), String> {
+    let id = parse_sftp_id(&id)?;
+    state
+        .sftp
+        .chmod(id, &path, mode)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Read a remote file for the panel editor, returned base64 (same encoding
+/// as `sftp_upload_data`'s `data_b64`). The `max` cap is enforced server-side
+/// via a stat-first check — M6.
+#[tauri::command]
+async fn sftp_read(
+    state: State<'_, AppState>,
+    id: String,
+    path: String,
+    max: u64,
+) -> Result<String, String> {
+    let id = parse_sftp_id(&id)?;
+    let data = state
+        .sftp
+        .read(id, &path, max)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(data))
+}
+
 /// T6 (0.3.0): per-session scrollback persistence (sidecar scrollback.json).
 /// save prunes internally (MAX_LINES/MAX_BYTES); load never errors — an
 /// absent or corrupt sidecar yields an empty buffer.
@@ -651,6 +741,12 @@ pub fn run() {
             sftp_upload_data,
             sftp_cancel,
             sftp_close,
+            sftp_mkdir,
+            sftp_rename,
+            sftp_remove,
+            sftp_stat,
+            sftp_chmod,
+            sftp_read,
             save_scrollback,
             load_scrollback,
             clear_scrollback,
@@ -666,6 +762,35 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
+
+    /// T5 (0.6.0): OS→webview file drops must stay DISABLED in the window
+    /// config so the webview's own HTML5 drag events reach the SFTP panel.
+    /// The real tauri-utils key is `drag_drop_enabled` (config.rs:2343,
+    /// serde camelCase `dragDropEnabled`, default true); the rev-2 design's
+    /// `fileDropEnabled` never existed and serde would silently ignore it.
+    /// Red before T5: the key is absent from tauri.conf.json.
+    #[test]
+    fn drag_drop_disabled_in_window_config() {
+        let raw = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tauri.conf.json"
+        ))
+        .expect("tauri.conf.json readable");
+        let conf: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
+        let wins = conf["app"]["windows"]
+            .as_array()
+            .expect("app.windows array");
+        assert!(!wins.is_empty(), "at least one window configured");
+        assert_eq!(
+            wins[0]["dragDropEnabled"],
+            serde_json::Value::Bool(false),
+            "T5: dragDropEnabled must be false so HTML5 drops reach the webview"
+        );
+        assert!(
+            wins[0].get("fileDropEnabled").is_none(),
+            "the non-existent rev-2 key must not creep back in"
+        );
+    }
 
     /// F8: a JS error reported from the webview must reach rusticterm.log, so a
     /// headless UI gate can assert a clean frontend instead of trusting the

@@ -16,7 +16,7 @@ export function settingsSections() {
     {
       id: 'general',
       labelKey: 'settings.tab.general',
-      fields: ['scrollback', 'language', 'restore_tabs'],
+      fields: ['scrollback', 'language', 'restore_tabs', 'follow_cwd'],
     },
   ];
 }

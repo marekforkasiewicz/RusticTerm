@@ -1,0 +1,24 @@
+# Secret scan. Run by .githooks/pre-push (enable: git config core.hooksPath .githooks).
+[extend]
+useDefault = true
+
+# The default rules miss plain passwords such as {"Password": "..."}.
+[[rules]]
+id = "plain-password"
+description = "Password or token written in plain text"
+regex = '''(?i)(?:passw(?:or)?d|passwd|haslo|hasło|secret|token|api_?key|psk)["']?\s*[:=]\s*\{?["']([^"'\s$<>{}]{6,})["']'''
+secretGroup = 1
+
+# Only this exact unit-test key passes. It is not authorized on any host.
+[[allowlists]]
+targetRules = ["private-key"]
+regexTarget = "match"
+regexes = ['''5iW8CA/b5klk/ntleafr4SoDDzzN2w2m''']
+
+[[allowlists]]
+paths = ['''(^|/)frontend/vendor/''']
+
+[[allowlists]]
+targetRules = ["plain-password"]
+paths = ['''(^|/)frontend/js/i18n\.js$''']
+regexes = ['''GATE_PW_REMOVED''']

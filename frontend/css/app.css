@@ -12,6 +12,10 @@ html[data-theme='dark'] {
   --accent: #5b9dff;
   --border: #303a4f;
   --danger: #ef4444;
+  /* Danger rendered as TEXT (context menu etc.): #ef4444 is only 4.28:1 on
+     --bg-alt in dark, so text uses #f87171 (5.82:1). --danger stays for
+     fills where white ink sits on top (4.89:1, app.css:743 note). */
+  --danger-text: #f87171;
   --success: #22c55e;
   --surface-2: #232b3d;
   /* Control boundaries (WCAG 1.4.11 >=3:1 vs --bg AND --bg-alt); --border
@@ -46,6 +50,9 @@ html[data-theme='light'] {
   --accent: #2563eb;
   --border: #d7dde6;
   --danger: #dc2626;
+  /* Same as --danger here (4.83:1 on white), kept for symmetry so
+     .ctx-item-danger can reference one token in both themes. */
+  --danger-text: #dc2626;
   /* #15803d, not green-600: success renders as TEXT in the statusbar and
      must clear 4.5:1 on white (builder check, 2026-12-30). */
   --success: #15803d;
@@ -487,6 +494,14 @@ body {
   background: var(--bg);
 }
 
+/* T3 (0.6.0): the rename chip disables until exactly one row is selected —
+   the generic :hover layer above must not repaint a disabled icon button
+   (the global button:disabled rule already supplies opacity + cursor). */
+.icon-btn:disabled:hover {
+  background: transparent;
+  color: var(--fg-dim);
+}
+
 /* ---- session rows --------------------------------------------------------- */
 .sidebar-section {
   margin-bottom: 10px;
@@ -683,6 +698,170 @@ body.drag-active {
   color: var(--fg);
 }
 
+/* ---- shared modal helpers (T3, 0.6.0) --------------------------------------
+   modals.js builds .modal-overlay > .modal with kind-classed buttons; the
+   settings/configio/import modals keep their own type='submit' styling. */
+
+.modal-text {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg);
+}
+
+.prompt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.prompt-label {
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.prompt-input {
+  box-sizing: border-box;
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  color: var(--fg);
+  padding: 6px 8px;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+/* T4 (0.6.0): properties modal — read-only header + 3x3 rwx grid + octal
+   readout. Hit targets: label cells carry min-height 32px (visual system);
+   the checkboxes keep the 2026-12-30 palette styling. The octal readout
+   stays in the UI font — mono is reserved for file/terminal content. */
+.sftp-prop-head {
+  margin-bottom: 10px;
+}
+
+.sftp-prop-kv {
+  display: flex;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.sftp-prop-k {
+  min-width: 76px;
+  color: var(--fg-dim);
+}
+
+.sftp-prop-v {
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.sftp-prop-sech {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-dim);
+  margin: 10px 0 6px;
+}
+
+.sftp-prop-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sftp-prop-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.sftp-prop-who {
+  width: 68px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.sftp-prop-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--fg);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.sftp-prop-cell:hover {
+  background: var(--bg);
+}
+
+.sftp-prop-octal {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--fg);
+}
+
+/* 32px hit target for modal buttons (visual system): the chip keeps its 28px
+   look, the ::before slop extends the hit area past the border-box — the
+   .icon-btn pattern applied to the modal's .form-buttons. */
+.modal .form-buttons button {
+  position: relative;
+}
+
+.modal .form-buttons button::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+}
+
+/* Kind classes. The fills carry the theme's on-accent ink (dark: #0f1420 on
+   --danger #ef4444 = 4.89:1; light: white on #dc2626 = 4.83:1) — the same
+   review-fix B1 reasoning as the accent submit buttons. Hover/active keep
+   the fill (the generic interaction layer would repaint them --surface-2). */
+.form-buttons button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.form-buttons button.primary:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  filter: brightness(1.12);
+}
+
+.form-buttons button.primary:active {
+  background: var(--accent);
+  border-color: var(--accent);
+  filter: brightness(0.85);
+}
+
+.form-buttons button.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-accent);
+}
+
+.form-buttons button.danger:hover {
+  background: var(--danger);
+  border-color: var(--danger);
+  filter: brightness(1.12);
+}
+
+.form-buttons button.danger:active {
+  background: var(--danger);
+  border-color: var(--danger);
+  filter: brightness(0.85);
+}
+
+.form-buttons button.ghost {
+  background: transparent;
+}
+
 .hostkey-text {
   margin: 0 0 12px;
   font-size: 12px;
@@ -731,6 +910,18 @@ body.drag-active {
   flex-direction: row;
   align-items: center;
   gap: 8px;
+  /* T10 (0.6.0): a full-width .field-hint child wraps onto its own line
+     (checkbox + label stay on the first row). */
+  flex-wrap: wrap;
+}
+
+/* T10 (0.6.0): muted hint line for settings controls. --fg-dim is the
+   established hint/meta token in both themes (contrast-verified palette). */
+.field-hint {
+  flex-basis: 100%;
+  color: var(--fg-dim);
+  font-size: 11px;
+  line-height: 1.3;
 }
 
 /* 2026-12-30 (visual system T5): checkboxes/radios onto the palette —
@@ -982,6 +1173,48 @@ input[type='radio']:checked {
   padding: 2px 0;
 }
 
+/* T5 (0.6.0): OS→panel drag & drop — the list is the drop zone; the dashed
+   accent outline marks it while a drag is over. --accent vs the panel's
+   --bg-alt: 5.91:1 (dark) / 4.82:1 (light) — above the 3:1 non-text floor. */
+.sftp-list.drop-target {
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
+}
+
+/* T7 (0.6.0): remote file editor modal. File content is DATA, so the
+   textarea uses the app's mono stack ('DejaVu Sans Mono', same as the
+   settings default and .scheme-preview-text) — the visual-system
+   carve-out for file/terminal content. Everything else stays on theme
+   tokens; --fg on --bg matches the prompt-input pattern (4.5:1+). */
+.file-editor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.file-editor-path {
+  font-size: 11px;
+  color: var(--fg-dim); /* 6.59:1 dark / 5.83:1 light on the modal bg */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-editor-area {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 320px;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  color: var(--fg);
+  padding: 8px;
+  font-size: 13px;
+  line-height: 1.45;
+  font-family: 'DejaVu Sans Mono', monospace;
+  resize: vertical;
+}
+
 .sftp-empty {
   color: var(--fg-dim);
   font-size: 11px;
@@ -1208,6 +1441,13 @@ input[type='radio']:checked {
 .ctx-item-disabled {
   opacity: 0.45;
   cursor: default;
+}
+
+/* T4 (0.6.0): destructive menu items (shared menu.js) — --danger-text keeps
+   >=4.5:1 on the menu's --bg-alt in BOTH themes (dark --danger alone is
+   4.28:1 there; see token comments). */
+.ctx-item-danger {
+  color: var(--danger-text);
 }
 
 /* 0.4.5: scheme picker — palette-swatch menu + live preview

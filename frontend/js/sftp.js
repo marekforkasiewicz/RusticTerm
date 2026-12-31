@@ -3,6 +3,9 @@
 // connection per SSH pane, keyed by pane id.
 import { invoke, encodeB64, makeChannel } from './ipc.js';
 import { t } from './i18n.js';
+import { promptModal, confirmModal, openModal } from './modals.js';
+import { showMenu } from './menu.js';
+import { openEditor } from './fileeditor.js';
 
 /// Gate aid: same dbg reporting channel every module uses (report_js_error
 /// with a "dbg:" prefix keeps it out of the js-error cleanliness gates).
@@ -47,6 +50,97 @@ function joinPath(cur, name) {
   return `${cur}/${name}`;
 }
 
+/// Pure name validation for the mkdir/rename prompts (T3, 0.6.0; Node-tested
+/// in modals.test.mjs): rejects empty/whitespace-only, "."/".." and anything
+/// with a path separator — the panel only ever creates/renames WITHIN the
+/// current directory. Returns { ok, reason } or { ok, name } (trimmed).
+export function validateEntryName(name) {
+  const n = typeof name === 'string' ? name.trim() : '';
+  if (!n) return { ok: false, reason: 'empty' };
+  if (n === '.' || n === '..') return { ok: false, reason: 'dot' };
+  if (n.includes('/')) return { ok: false, reason: 'slash' };
+  return { ok: true, name: n };
+}
+
+// T4 (0.6.0): permission-mode helpers for the Properties modal. Entry.mode
+// carries the RAW st_mode (file-type bits included), so the helpers mask to
+// the permission space and treat setuid/setgid/sticky (0o7000) as pass-through
+// supplied by a base mode — the 3x3 checkbox grid cannot express them, and
+// Apply must not silently strip them from e.g. a 4755 binary. Node-tested in
+// sftp.test.mjs (known vectors + round-trips).
+
+const RWX_WHO = [
+  ['owner', 6],
+  ['group', 3],
+  ['other', 0],
+];
+const RWX_BITS = [
+  ['r', 2],
+  ['w', 1],
+  ['x', 0],
+];
+
+/// st_mode -> the 3x3 rwx grid (file-type and special bits ignored).
+export function rwxFromMode(mode) {
+  const m = Number.isFinite(mode) ? mode : 0;
+  const out = {};
+  for (const [who, shift] of RWX_WHO) {
+    out[who] = {};
+    for (const [p, bit] of RWX_BITS) {
+      out[who][p] = Boolean(m & (1 << (shift + bit)));
+    }
+  }
+  return out;
+}
+
+/// The 3x3 rwx grid -> st_mode. `baseMode` (optional) supplies the special
+/// bits the grid cannot carry (setuid/setgid/sticky are preserved; anything
+/// above 0o7777 except 0o7000 — i.e. file-type bits — is dropped, since
+/// chmod must not receive them).
+export function modeFromRwx(rwx, baseMode = 0) {
+  let m = (Number.isFinite(baseMode) ? baseMode : 0) & 0o7000;
+  for (const [who, shift] of RWX_WHO) {
+    for (const [p, bit] of RWX_BITS) {
+      if (rwx?.[who]?.[p]) m |= 1 << (shift + bit);
+    }
+  }
+  return m;
+}
+
+/// Raw st_mode of a symbolic link (S_IFLNK)?
+export function isSymlink(mode) {
+  return Number.isFinite(mode) && (mode & 0o170000) === 0o120000;
+}
+
+/// st_mode -> display octal ("0644", "4755"); file-type bits masked off.
+export function formatOctal(mode) {
+  return ((Number.isFinite(mode) ? mode : 0) & 0o7777).toString(8).padStart(4, '0');
+}
+
+/// T5 (0.6.0): the webkitGetAsEntry walk yields a FLAT descriptor list
+/// ({relativePath, name, isDir}; folders and files alike, folders carrying no
+/// bytes). Turn it into the upload plan: one upload per file with relDir
+/// preserving the subfolder structure relative to the drop root, plus the two
+/// counts the folder-confirm dialog needs. folderCount counts DISTINCT
+/// non-empty relDir values (folders that receive files) — grammar-safe for
+/// the confirm text (the deleteMany precedent) and equal to the number of
+/// top-level dropped folders in the common case. Empty folders contribute
+/// nothing: no upload, no confirm, no count.
+export function planFolderUpload(files) {
+  const uploads = [];
+  for (const f of files || []) {
+    if (!f || f.isDir) continue;
+    const rel = String(f.relativePath ?? '');
+    const i = rel.lastIndexOf('/');
+    uploads.push({
+      relDir: i === -1 ? '' : rel.slice(0, i),
+      name: i === -1 ? rel : rel.slice(i + 1),
+    });
+  }
+  const dirs = new Set(uploads.map((u) => u.relDir).filter((d) => d !== ''));
+  return { fileCount: uploads.length, folderCount: dirs.size, uploads };
+}
+
 /// Pure percent arithmetic for a transfer progress bar (T4, 0.3.0). Unknown
 /// or non-positive totals yield 0 (the UI then shows an indeterminate bar).
 export function progressPercent(done, total) {
@@ -69,6 +163,40 @@ export function toggleSelect(sel, id, additive) {
   return sel;
 }
 
+/// T11 (0.6.0): trailing-edge debouncer. Each call REPLACES the pending
+/// callback; it fires once, `ms` after the LAST call — a chatty OSC 7 stream
+/// (or a `cd` burst) collapses to a single panel refresh with the latest
+/// value. `cancel()` discards a pending call (no-op when idle).
+export function makeDebouncer(ms) {
+  let timer = null;
+  let pending = null;
+  const schedule = (fn) => {
+    pending = fn;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      const f = pending;
+      pending = null;
+      if (f) f();
+    }, ms);
+  };
+  schedule.cancel = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    pending = null;
+  };
+  return schedule;
+}
+
+/// T11 (0.6.0): OSC 7 path -> panel path. Keep absolute paths as-is, strip
+/// trailing slashes (root excepted); "" and "/" both normalize to "/".
+export function cwdToPanelPath(p) {
+  if (typeof p !== 'string' || p === '') return '/';
+  let s = p;
+  while (s.length > 1 && s.endsWith('/')) s = s.slice(0, -1);
+  return s === '' ? '/' : s;
+}
+
 export class SftpPanel {
   /// asideEl: the #sftp-panel element (must contain the ids used below).
   constructor(asideEl) {
@@ -80,6 +208,10 @@ export class SftpPanel {
     this.progressEl = asideEl.querySelector('#sftp-progress');
     this.uploadBtn = asideEl.querySelector('#sftp-upload');
     this.fileInput = asideEl.querySelector('#sftp-file-input');
+    // T3 (0.6.0): header ops — mkdir always available, rename needs exactly
+    // one selected row (re-evaluated by _syncHeaderButtons).
+    this.mkdirBtn = asideEl.querySelector('#sftp-mkdir');
+    this.renameBtn = asideEl.querySelector('#sftp-rename');
     /// paneId -> { connId, path }. `path` null means the login directory.
     this.conns = new Map();
     this.paneId = null;
@@ -91,11 +223,25 @@ export class SftpPanel {
     this.sel = new Set();
     this.selDir = undefined;
     this.curEntry = null;
+    /// T4 (0.6.0): the entries of the currently rendered directory, so the
+    /// context-menu flows (delete/properties) can look up is_dir/size/mtime/
+    /// mode by name (the selection itself stores names only).
+    this.entries = [];
     /// token -> progress row element, so events and cancel buttons can find
     /// their row. Terminal states schedule removal (see _finishRow).
     this.rows = new Map();
     this.uploadBtn.addEventListener('click', () => this.fileInput.click());
     this.fileInput.addEventListener('change', () => this._onFilesPicked());
+    this._bindDropZone(); // T5 (0.6.0): OS→panel drag & drop
+    if (this.mkdirBtn) this.mkdirBtn.addEventListener('click', () => this._mkdirFlow());
+    if (this.renameBtn) this.renameBtn.addEventListener('click', () => this._renameFlow());
+  }
+
+  /// T3 (0.6.0): rename acts on exactly one selection; mkdir is always live.
+  /// Called from _renderToolbar (which _syncSelection and refresh both hit),
+  /// so the disabled state tracks the selection without extra wiring.
+  _syncHeaderButtons() {
+    if (this.renameBtn) this.renameBtn.disabled = this.sel.size !== 1;
   }
 
   setStatus(text) {
@@ -112,6 +258,20 @@ export class SftpPanel {
     this.visible = v;
     this.el.classList.toggle('hidden', !v);
     _dbg(`sftpvisible=${this.visible}`);
+  }
+
+  /// T11 (0.6.0): the terminal shell reported its cwd (OSC 7 via a Cwd
+  /// chunk). Move the panel entry to that directory — ONLY while the panel
+  /// is visible (the user's explicit toggle governs visibility; a hidden
+  /// panel keeps its place). refresh() resets the selection on path change.
+  cd(path) {
+    const entry = this.conns.get(this.paneId);
+    if (!entry || !this.visible) return;
+    const p = cwdToPanelPath(path);
+    if (entry.path === p) return; // same directory: no-op (OSC 7 spam)
+    entry.path = p;
+    _dbg(`sftpcd path=${p}`);
+    this.refresh(entry, ++this.seq);
   }
 
   /// Show the panel for the selected pane (SSH specs only) and reconcile
@@ -183,6 +343,15 @@ export class SftpPanel {
           `rect kind=button id=sftp-upload x=${Math.round(ur.x)} y=${Math.round(ur.y)} w=${Math.round(ur.width)} h=${Math.round(ur.height)}`
         );
       }
+      // T3 gate aid: the mkdir/rename header chips report rects + disabled
+      // state (gates click by coordinates and assert the rename enablement).
+      for (const b of [this.mkdirBtn, this.renameBtn]) {
+        if (!b) continue;
+        const br = b.getBoundingClientRect();
+        _dbg(
+          `rect kind=button id=${b.id} x=${Math.round(br.x)} y=${Math.round(br.y)} w=${Math.round(br.width)} h=${Math.round(br.height)} disabled=${b.disabled ? 1 : 0}`
+        );
+      }
       this.renderCrumb(entry);
       this.renderList(entries, entry);
       this.setStatus(t('sftp.count', { n: entries.length }));
@@ -227,6 +396,7 @@ export class SftpPanel {
   }
 
   renderList(entries, entry) {
+    this.entries = entries; // T4: context-menu flows look up records by name
     this.listEl.innerHTML = '';
     if (entries.length === 0) {
       const empty = document.createElement('div');
@@ -265,8 +435,22 @@ export class SftpPanel {
           entry.path = joinPath(entry.path, e.name);
           this.refresh(entry, ++this.seq);
         } else {
-          this._downloadOne(entry, e.name);
+          // T7 (0.6.0): REPURPOSED from download (spec §2) — files open in
+          // the editor; Download stays reachable via context menu + toolbar.
+          this._editFlow(e.name);
         }
+      });
+      // T4 (0.6.0): right-click opens the shared context menu. If the clicked
+      // row is not part of the current selection, the action applies to just
+      // this row (selection becomes {row}); a row already selected inside a
+      // multi-selection keeps the whole selection (Delete/Download semantics).
+      row.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        if (!this.sel.has(e.name)) {
+          toggleSelect(this.sel, e.name, false);
+          this._syncSelection();
+        }
+        this._showRowMenu(ev.clientX, ev.clientY);
       });
       this.listEl.appendChild(row);
       // Gate aid: rows report their page rect so live gates can click them.
@@ -291,6 +475,9 @@ export class SftpPanel {
   }
 
   _renderToolbar() {
+    // T3: the header rename button's disabled state follows the selection,
+    // and every selection change funnels through here (via _syncSelection).
+    this._syncHeaderButtons();
     this.toolbarEl.innerHTML = '';
     if (this.sel.size === 0) {
       this.toolbarEl.classList.add('hidden');
@@ -361,6 +548,349 @@ export class SftpPanel {
       if (!entry) break;
       invoke('sftp_cancel', { id: entry.connId, token }).catch(() => {});
     }
+  }
+
+  // --- T3 (0.6.0): mkdir / rename flows (header buttons + T4 context menu) ---
+
+  /// Create a folder in the current directory: prompt → validate → invoke →
+  /// refresh. Errors land in the status bar (never a thrown dialog).
+  async _mkdirFlow() {
+    const entry = this.curEntry;
+    if (!entry) return;
+    const name = await promptModal({
+      title: t('sftp.mkdir'),
+      label: t('sftp.newFolderPrompt'),
+      submitLabel: t('common.confirm'),
+    });
+    if (name === null) return; // dismissed
+    const v = validateEntryName(name);
+    if (!v.ok) {
+      this.setStatus(t('sftp.badName', { reason: t(`sftp.badReason.${v.reason}`) }));
+      return;
+    }
+    try {
+      await invoke('sftp_mkdir', { id: entry.connId, path: joinPath(entry.path, v.name) });
+      _dbg(`sftpmkdir ok name=${v.name}`);
+      await this.refresh(entry, ++this.seq);
+    } catch (e) {
+      _dbg(`sftpmkdir error name=${v.name}: ${e}`);
+      this.setStatus(t('sftp.error', { error: e }));
+    }
+  }
+
+  /// Rename the single selected row: prompt (pre-filled) → validate → probe
+  /// the target with stat → if it exists, a REPLACE confirm (N3: the protocol
+  /// overwrites, the UI must ask first) → invoke → refresh.
+  async _renameFlow() {
+    const entry = this.curEntry;
+    if (!entry || this.sel.size !== 1) return;
+    const from = [...this.sel][0];
+    const name = await promptModal({
+      title: t('sftp.rename'),
+      label: t('sftp.renamePrompt'),
+      value: from,
+      submitLabel: t('common.confirm'),
+    });
+    if (name === null || name === from) return; // dismissed or no-op
+    const v = validateEntryName(name);
+    if (!v.ok) {
+      this.setStatus(t('sftp.badName', { reason: t(`sftp.badReason.${v.reason}`) }));
+      return;
+    }
+    // validateEntryName trims: "a.txt " is still a.txt. Renaming a file onto
+    // itself must never reach the replace path.
+    if (v.name === from) return;
+    const to = joinPath(entry.path, v.name);
+    try {
+      // Conflict probe: a hit needs the user's consent to replace; the server
+      // refuses an existing target otherwise.
+      let exists = false;
+      try {
+        await invoke('sftp_stat', { id: entry.connId, path: to });
+        exists = true;
+      } catch (_) {
+        exists = false; // stat error: treat as absent (the rename will report)
+      }
+      if (exists) {
+        const ok = await confirmModal({
+          title: t('sftp.rename'),
+          body: t('sftp.replaceConfirm', { name: v.name }),
+          confirmLabel: t('sftp.replaceBtn'),
+          confirmKind: 'danger',
+          cancelLabel: t('common.cancel'),
+        });
+        if (!ok) return;
+      }
+      await invoke('sftp_rename', {
+        id: entry.connId,
+        from: joinPath(entry.path, from),
+        to,
+        overwrite: exists,
+      });
+      _dbg(`sftprename ok from=${from} to=${v.name}`);
+      // The selection follows the renamed entry: the toolbar's Download (N)
+      // stays truthful and the row re-highlights after the refresh.
+      this.sel.delete(from);
+      this.sel.add(v.name);
+      await this.refresh(entry, ++this.seq);
+    } catch (e) {
+      _dbg(`sftprename error from=${from}: ${e}`);
+      this.setStatus(t('sftp.error', { error: e }));
+    }
+  }
+
+  // --- T4 (0.6.0): row context menu + delete + properties -------------------
+
+  /// The shared .ctx-menu (menu.js). Rename/Properties are single-selection
+  /// only (disabled otherwise — properties needs one record's mode/size);
+  /// Download/Delete apply to the WHOLE selection. T7 adds an Edit item here
+  /// (the items array makes that a one-entry change).
+  _showRowMenu(x, y) {
+    const single = this.sel.size === 1;
+    const selNames = [...this.sel];
+    const sole = single ? this.entries.find((x2) => x2.name === selNames[0]) : null;
+    // T7: Edit applies to a single FILE only (directories keep cd-into).
+    const editDisabled = !sole || sole.is_dir;
+    showMenu({
+      x,
+      y,
+      items: [
+        {
+          id: 'edit',
+          label: t('common.edit'),
+          disabled: editDisabled,
+          onClick: () => this._editFlow(selNames[0]),
+        },
+        { id: 'rename', label: t('sftp.rename'), disabled: !single, onClick: () => this._renameFlow() },
+        {
+          id: 'properties',
+          label: t('sftp.properties'),
+          disabled: !single,
+          onClick: () => this._propertiesFlow(),
+        },
+        { id: 'download', label: t('sftp.download'), onClick: () => this._downloadSelected() },
+        { id: 'delete', label: t('common.delete'), danger: true, onClick: () => this._deleteFlow() },
+      ],
+    });
+  }
+
+  /// T7 (0.6.0): open the remote editor for one file row (double-click or the
+  /// context-menu Edit item). The panel owns the status bar and the listing
+  /// refresh, so both arrive as callbacks; fileeditor.js stays panel-free.
+  async _editFlow(name) {
+    const entry = this.curEntry;
+    if (!entry || !name) return;
+    const e = this.entries.find((x) => x.name === name);
+    if (!e || e.is_dir) return;
+    await openEditor({
+      connId: entry.connId,
+      path: joinPath(entry.path, name),
+      name,
+      onStatus: (msg) => this.setStatus(msg),
+      onSaved: () => this.refresh(entry, ++this.seq),
+    });
+  }
+
+  /// Delete with a specific confirmation (never Yes/No — skill guidance):
+  /// single file names it in the title, a single directory adds "and all of
+  /// its contents" (recursive remove, T2), multi shows the count + first
+  /// name. On confirm: sequential sftp_remove per name with a per-item
+  /// state=ok|error dbg line for gates, then refresh. A failed item stays
+  /// selected (its row still exists); the last error lands in the status bar.
+  async _deleteFlow() {
+    const entry = this.curEntry;
+    if (!entry || this.sel.size === 0) return;
+    const names = [...this.sel];
+    const first = this.entries.find((x) => x.name === names[0]);
+    let title;
+    let body = '';
+    if (names.length === 1) {
+      title = t('sftp.deleteConfirmTitle', { name: names[0] });
+      if (first && first.is_dir) body = t('sftp.deleteDirSuffix');
+    } else {
+      title = t('sftp.deleteMany', { n: names.length });
+      body = names[0];
+    }
+    const ok = await confirmModal({
+      title,
+      body,
+      confirmLabel: t('common.delete'),
+      confirmKind: 'danger',
+      cancelLabel: t('sftp.keepBtn'),
+    });
+    if (!ok) return;
+    let lastError = null;
+    for (const name of names) {
+      try {
+        await invoke('sftp_remove', { id: entry.connId, path: joinPath(entry.path, name) });
+        this.sel.delete(name);
+        _dbg(`sftpdelete name=${name} state=ok`);
+      } catch (e) {
+        lastError = e;
+        _dbg(`sftpdelete name=${name} state=error: ${e}`);
+      }
+    }
+    await this.refresh(entry, ++this.seq);
+    if (lastError) this.setStatus(t('sftp.error', { error: lastError }));
+  }
+
+  /// Properties modal: read-only header (name/size/modified) + a 3x3 rwx
+  /// checkbox grid + a live octal readout. The checkboxes are the SINGLE
+  /// input — octal is display-only (one fewer error path, design §2). Apply
+  /// sends mode u32 via sftp_chmod; setuid/setgid/sticky pass through from
+  /// the original mode (the grid cannot express them and Apply must not
+  /// silently strip them — see modeFromRwx).
+  async _propertiesFlow() {
+    const entry = this.curEntry;
+    if (!entry || this.sel.size !== 1) return;
+    const name = [...this.sel][0];
+    const rec = this.entries.find((x) => x.name === name);
+    if (!rec) return;
+    let mode = rec.mode;
+    if (isSymlink(mode)) {
+      // chmod follows the link, and a link's own mode is always 0777: show
+      // and edit the target's mode instead.
+      try {
+        mode = (await invoke('sftp_stat', { id: entry.connId, path: joinPath(entry.path, name) })).mode;
+      } catch (e) {
+        this.setStatus(t('sftp.error', { error: e }));
+        return;
+      }
+    }
+    const baseMode = Number.isFinite(mode) ? mode : 0;
+
+    const body = document.createElement('div');
+
+    // Read-only header.
+    const head = document.createElement('div');
+    head.className = 'sftp-prop-head';
+    const kv = (k, v) => {
+      const row = document.createElement('div');
+      row.className = 'sftp-prop-kv';
+      const ks = document.createElement('span');
+      ks.className = 'sftp-prop-k';
+      ks.textContent = k;
+      const vs = document.createElement('span');
+      vs.className = 'sftp-prop-v';
+      vs.textContent = v;
+      row.appendChild(ks);
+      row.appendChild(vs);
+      return row;
+    };
+    head.appendChild(kv(t('common.name'), rec.name));
+    head.appendChild(kv(t('sftp.size'), formatSize(rec.size)));
+    head.appendChild(kv(t('sftp.modified'), formatMtime(rec.mtime)));
+    body.appendChild(head);
+
+    // Permissions section: 3 rows (owner/group/other) x 3 columns (r/w/x).
+    const sec = document.createElement('div');
+    const sech = document.createElement('div');
+    sech.className = 'sftp-prop-sech';
+    sech.textContent = t('sftp.permissions');
+    sec.appendChild(sech);
+    const grid = document.createElement('div');
+    grid.className = 'sftp-prop-grid';
+    const WHO = [
+      ['owner', t('sftp.owner')],
+      ['group', t('sftp.group')],
+      ['other', t('sftp.other')],
+    ];
+    const boxes = {};
+    const init = rwxFromMode(baseMode);
+    for (const [who, label] of WHO) {
+      const row = document.createElement('div');
+      row.className = 'sftp-prop-row';
+      const ls = document.createElement('span');
+      ls.className = 'sftp-prop-who';
+      ls.textContent = label;
+      row.appendChild(ls);
+      for (const p of ['r', 'w', 'x']) {
+        const lab = document.createElement('label');
+        lab.className = 'sftp-prop-cell';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.id = `sftp-prop-${who}-${p}`;
+        cb.checked = init[who][p];
+        lab.appendChild(cb);
+        lab.appendChild(document.createTextNode(` ${p}`));
+        row.appendChild(lab);
+        boxes[`${who}-${p}`] = cb;
+      }
+      grid.appendChild(row);
+    }
+    sec.appendChild(grid);
+
+    // Live octal readout (display-only) + the current-mode computation.
+    const oct = document.createElement('div');
+    oct.className = 'sftp-prop-octal';
+    oct.id = 'sftp-prop-octal';
+    const currentMode = () => {
+      const g = {};
+      for (const [who] of WHO) {
+        g[who] = {};
+        for (const p of ['r', 'w', 'x']) g[who][p] = boxes[`${who}-${p}`].checked;
+      }
+      return modeFromRwx(g, baseMode);
+    };
+    const syncOct = () => {
+      const m = currentMode();
+      oct.textContent = formatOctal(m);
+      return m;
+    };
+    for (const key of Object.keys(boxes)) {
+      boxes[key].addEventListener('change', () => {
+        _dbg(`sftpprop octal=${formatOctal(syncOct())}`);
+      });
+    }
+    syncOct();
+    sec.appendChild(oct);
+    body.appendChild(sec);
+
+    await openModal({
+      title: t('sftp.properties'),
+      bodyEl: body,
+      buttons: [
+        {
+          id: 'prop-apply',
+          label: t('settings.apply'),
+          kind: 'primary',
+          onClick: async (close) => {
+            const m = currentMode();
+            let ok = true;
+            try {
+              await invoke('sftp_chmod', {
+                id: entry.connId,
+                path: joinPath(entry.path, name),
+                mode: m,
+              });
+              _dbg(`sftpprop chmod ok name=${name} mode=${formatOctal(m)}`);
+            } catch (e) {
+              ok = false;
+              _dbg(`sftpprop chmod error name=${name}: ${e}`);
+              this.setStatus(t('sftp.error', { error: e }));
+            }
+            close(ok ? 'apply' : null);
+            if (ok) {
+              await this.refresh(entry, ++this.seq);
+              this.setStatus(t('sftp.chmodDone', { mode: formatOctal(m) }));
+            }
+          },
+        },
+        { id: 'prop-cancel', label: t('common.cancel'), kind: 'ghost' },
+      ],
+      onReady: () => {
+        // Gate hooks: checkbox rects (click by coordinates) + the opening
+        // octal, so a gate can prove server state by reopening.
+        for (const key of Object.keys(boxes)) {
+          const cb = boxes[key];
+          const r = cb.getBoundingClientRect();
+          _dbg(
+            `rect kind=checkbox id=${cb.id} x=${Math.round(r.x)} y=${Math.round(r.y)} w=${Math.round(r.width)} h=${Math.round(r.height)}`
+          );
+        }
+        _dbg(`sftpprop open name=${name} octal=${formatOctal(currentMode())}`);
+      },
+    });
   }
 
   /// Apply a progress event to its row: running updates the bar, terminal
@@ -456,13 +986,19 @@ export class SftpPanel {
     this.setStatus(
       t('sftp.uploading', { name: files.map((f) => f.name).join(', ') }),
     );
+    let failed = null;
     for (const file of files) {
-      await this._uploadOne(entry, file);
+      failed = (await this._uploadOne(entry, file)) || failed;
     }
-    this.setStatus(t('sftp.uploaded', { name: files.map((f) => f.name).join(', ') }));
+    this.setStatus(
+      failed
+        ? t('sftp.error', { error: failed })
+        : t('sftp.uploaded', { name: files.map((f) => f.name).join(', ') }),
+    );
   }
 
-  async _uploadOne(entry, file) {
+  /// Returns null on success, the error otherwise.
+  async _uploadOne(entry, file, relDir = '') {
     const token = newToken();
     const row = this._progressRow(token, file.name, 'upload');
     const ch = makeChannel((p) => this._onProgress(p, row));
@@ -470,7 +1006,7 @@ export class SftpPanel {
       const buf = new Uint8Array(await file.arrayBuffer());
       await invoke('sftp_upload_data', {
         id: entry.connId,
-        remoteDir: entry.path || '.',
+        remoteDir: relDir ? joinPath(entry.path, relDir) : entry.path || '.',
         name: file.name,
         dataB64: encodeB64(buf),
         token,
@@ -480,6 +1016,147 @@ export class SftpPanel {
       // Gate aid: surface invoke rejections (they never reach the status bar).
       _dbg(`sftpus error name=${file.name}: ${e}`);
       this._markError(row, e);
+      return e;
+    }
+    return null;
+  }
+
+  // --- T5 (0.6.0): OS→panel drag & drop upload ---------------------------------
+
+  /// The webview only receives HTML5 drag events because tauri.conf.json sets
+  /// dragDropEnabled:false (regression-pinned by the Rust config test) — with
+  /// Tauri's own drop interception on, it swallows them. The list is the drop
+  /// zone: dragenter/dragover mark it, dragleave unmarks on a real exit, drop
+  /// walks the entries and uploads.
+  _bindDropZone() {
+    const list = this.listEl;
+    list.addEventListener('dragenter', (ev) => {
+      ev.preventDefault();
+      if (!list.classList.contains('drop-target')) {
+        list.classList.add('drop-target');
+        this.setStatus(t('sftp.dropHere'));
+        _dbg('sftpdnd over');
+      }
+    });
+    list.addEventListener('dragover', (ev) => {
+      ev.preventDefault(); // required for the drop event to fire at all
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+    });
+    list.addEventListener('dragleave', (ev) => {
+      // Moving between child rows fires dragleave with the child as
+      // relatedTarget — only a real exit (or a null target) unmarks.
+      if (!ev.relatedTarget || !list.contains(ev.relatedTarget)) {
+        list.classList.remove('drop-target');
+      }
+    });
+    list.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      list.classList.remove('drop-target');
+      this._onDrop(ev).catch((e) => {
+        _dbg(`sftpdnd error: ${e}`);
+        this.setStatus(t('sftp.error', { error: e }));
+      });
+    });
+  }
+
+  /// Recursive webkitGetAsEntry walk -> flat {relativePath, name, isDir}
+  /// descriptors (leaves also carry the File). readEntries returns at most
+  /// ~100 entries per call, so batch until empty.
+  _walkEntry(e, prefix, out) {
+    return new Promise((resolve) => {
+      if (e.isFile) {
+        e.file(
+          (file) => {
+            out.push({ relativePath: prefix + e.name, name: e.name, isDir: false, file });
+            resolve();
+          },
+          () => resolve() // read error: skip this entry
+        );
+      } else if (e.isDirectory) {
+        out.push({ relativePath: prefix + e.name, name: e.name, isDir: true });
+        const reader = e.createReader();
+        const batch = () =>
+          reader.readEntries(
+            (entries) => {
+              if (entries.length === 0) {
+                resolve();
+                return;
+              }
+              Promise.all(
+                entries.map((ch) => this._walkEntry(ch, `${prefix}${e.name}/`, out))
+              ).then(batch);
+            },
+            () => resolve()
+          );
+        batch();
+      } else {
+        resolve();
+      }
+    });
+  }
+
+  /// drop -> walk -> planFolderUpload -> folder confirm -> sequential uploads.
+  /// Missing remote dir components are created first (per-component sftp_mkdir,
+  /// "already exists" ignored); a real failure surfaces through _uploadOne's
+  /// own error path. Files land relative to the CURRENT directory, subfolder
+  /// structure preserved.
+  async _onDrop(ev) {
+    const entry = this.curEntry;
+    if (!entry) return;
+    const dt = ev.dataTransfer;
+    if (!dt || !dt.items || dt.items.length === 0) return;
+    const out = [];
+    // Collect ALL entries before the first await: the browser empties
+    // dt.items once the event handler yields, so only one file would survive.
+    const roots = [...dt.items]
+      .map((it) => (typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null))
+      .filter(Boolean);
+    for (const fe of roots) await this._walkEntry(fe, '', out);
+    const plan = planFolderUpload(out);
+    _dbg(`sftpdnd drop files=${plan.fileCount} folders=${plan.folderCount}`);
+    if (plan.fileCount === 0) return;
+    if (plan.folderCount > 0) {
+      const ok = await confirmModal({
+        title: t('sftp.uploadFolder', {
+          files: plan.fileCount,
+          folders: plan.folderCount,
+        }),
+        confirmLabel: t('common.confirm'),
+      });
+      if (!ok) return;
+    }
+    const byPath = new Map();
+    for (const d of out) if (!d.isDir) byPath.set(d.relativePath, d.file);
+    this.setStatus(
+      t('sftp.uploading', { name: plan.uploads.map((u) => u.name).join(', ') })
+    );
+    let failed = null;
+    for (const u of plan.uploads) {
+      const file = byPath.get(u.relDir ? `${u.relDir}/${u.name}` : u.name);
+      if (!file) continue;
+      if (u.relDir) await this._ensureRemoteDirs(entry, u.relDir);
+      failed = (await this._uploadOne(entry, file, u.relDir)) || failed;
+    }
+    await this.refresh(entry, ++this.seq);
+    this.setStatus(
+      failed
+        ? t('sftp.error', { error: failed })
+        : t('sftp.uploaded', { name: plan.uploads.map((u) => u.name).join(', ') })
+    );
+  }
+
+  /// Create the missing remote dir components of relDir, one sftp_mkdir per
+  /// component; "already exists" is the expected error and is ignored.
+  async _ensureRemoteDirs(entry, relDir) {
+    let cur = '';
+    for (const part of relDir.split('/').filter(Boolean)) {
+      cur = cur ? `${cur}/${part}` : part;
+      try {
+        await invoke('sftp_mkdir', { id: entry.connId, path: joinPath(entry.path, cur) });
+      } catch (_) {
+        // already exists (the common case), or a real failure the upload
+        // surfaces on its own.
+      }
     }
   }
 }

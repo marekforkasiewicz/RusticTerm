@@ -189,6 +189,11 @@ pub struct Settings {
     /// T3 (0.2.0): collapse state per session-type group ("ssh", "local", …).
     #[serde(default)]
     pub collapsed_groups: HashMap<String, bool>,
+    /// T9 (0.6.0): the file panel follows the shell's cwd (OSC 7). Old
+    /// settings files lack the key — the struct-level serde default fills
+    /// it from `Default`, which is ON (fail-safe: matching the frontend's
+    /// `s.follow_cwd !== false` check in settings.js).
+    pub follow_cwd: bool,
 }
 
 impl Default for Settings {
@@ -202,6 +207,9 @@ impl Default for Settings {
             restore_tabs: false,
             language: None,
             collapsed_groups: HashMap::new(),
+            // T9 (0.6.0): follow_cwd defaults ON — old files load with the
+            // feature enabled; users opt out via the General-tab toggle.
+            follow_cwd: true,
         }
     }
 }
@@ -640,6 +648,40 @@ mod tests {
         assert!(s.restore_tabs);
         assert_eq!(s.font_size, Settings::default().font_size);
         assert_eq!(s.language, None);
+        // T9 (0.6.0): a 0.5.0-era file has no follow_cwd -> default ON.
+        assert!(s.follow_cwd);
+    }
+
+    /// T9 (0.6.0): settings gain follow_cwd (file panel follows the shell's
+    /// OSC 7 cwd). An old file without the key loads as `true` (fail-safe
+    /// default ON), and the bool roundtrips both ways through set_settings.
+    #[test]
+    fn follow_cwd_defaults_true_and_roundtrips() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"theme":"dark","color_scheme":"dark","font_size":16,"font_family":"mono","scrollback":5000,"restore_tabs":false}"#,
+        )
+        .unwrap();
+        let store = Store::open(dir.path().to_path_buf());
+        assert!(
+            store.get_settings().follow_cwd,
+            "old settings file (no follow_cwd key) must load as true"
+        );
+
+        // false round-trips as false …
+        let mut s = store.get_settings();
+        s.follow_cwd = false;
+        store.set_settings(&s);
+        let store2 = Store::open(dir.path().to_path_buf());
+        assert!(!store2.get_settings().follow_cwd);
+
+        // … and back to true.
+        let mut s = store2.get_settings();
+        s.follow_cwd = true;
+        store.set_settings(&s);
+        let store3 = Store::open(dir.path().to_path_buf());
+        assert!(store3.get_settings().follow_cwd);
     }
 
     /// F6: replace_sessions rewrites the whole list atomically (the startup

@@ -155,6 +155,8 @@ struct BackendCtx {
     on_hostkey: Arc<dyn Fn(HostKeyRequest) + Send + Sync>,
     pending_auth: Arc<Mutex<HashMap<String, Vec<PendingAuth>>>>,
     on_auth: Arc<dyn Fn(AuthPromptRequest) + Send + Sync>,
+    /// T9 (0.6.0): follow_cwd as stored at connect time (ssh backend only).
+    follow_cwd: bool,
 }
 
 async fn run_backend(spec: &SessionSpec, size: (u16, u16), io: BackendIo, ctx: BackendCtx) -> ExitReason {
@@ -199,6 +201,8 @@ async fn run_backend(spec: &SessionSpec, size: (u16, u16), io: BackendIo, ctx: B
                 jump: jump.clone(),
                 forwards: forwards.clone(),
                 agent: *agent,
+                // T9 (0.6.0): OSC 7 cwd hook installation.
+                follow_cwd: ctx.follow_cwd,
             };
             crate::backend::ssh::run(spec, io, opts).await
         }
@@ -417,6 +421,9 @@ impl TerminalManager {
         let hostkeys = self.hostkeys.clone();
         let pending = self.pending_hostkeys.clone();
         let pending_auth = self.pending_auth.clone();
+        // T9 (0.6.0): snapshot follow_cwd at connect time — a mid-session
+        // toggle affects only future connects (re-injection deferred).
+        let follow_cwd = self.store().get_settings().follow_cwd;
         let spec_owned = spec.clone();
         tokio::spawn(async move {
             let ctx = BackendCtx {
@@ -426,6 +433,7 @@ impl TerminalManager {
                 on_hostkey,
                 pending_auth: pending_auth.clone(),
                 on_auth,
+                follow_cwd,
             };
             let reason = run_backend(&spec_owned, size, io, ctx).await;
             handles.lock().unwrap().remove(&id);

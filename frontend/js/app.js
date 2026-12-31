@@ -8,7 +8,7 @@ import { openSettingsModal } from './settings.js';
 import { openImportDialog } from './import.js';
 import { openExportDialog, initCfgImport } from './configio.js';
 import { initQuickConnect } from './quickconnect.js';
-import { SftpPanel } from './sftp.js';
+import { SftpPanel, makeDebouncer } from './sftp.js';
 import { RetrySchedule, MAX_ATTEMPTS } from './reconnect.js';
 import { t, setLanguage, resolveLanguage, applyI18n } from './i18n.js';
 
@@ -262,6 +262,36 @@ async function boot() {
   on('conn-state', (p) => {
     _dbg(`connstate pane=${p.paneId} state=${p.state}`);
     updateStatus();
+  });
+  // T11 (0.6.0): the shell reported its cwd (OSC 7 via a Cwd chunk). Follow
+  // ONLY for the selected/focused pane, ssh specs only, and while the
+  // follow_cwd setting is ON (default; N4). Per-pane trailing debounce —
+  // chatty hooks must not thrash the panel. The setting is read LIVE, so a
+  // mid-session toggle takes effect without reconnecting.
+  const cwdDebouncers = new Map(); // paneId -> debouncer
+  on('term:cwd', (payload) => {
+    if (!payload || !payload.terminalId) return;
+    if (state.settings && state.settings.follow_cwd === false) return;
+    let pane = null;
+    for (const t of state.tabs) {
+      for (const p of t.panes) {
+        if (p.xterm && p.xterm.terminalId === payload.terminalId) {
+          pane = p;
+          break;
+        }
+      }
+      if (pane) break;
+    }
+    if (!pane || !pane.spec || pane.spec.type !== 'ssh') return;
+    if (!focused || focused.paneId !== pane.id) return; // background pane: no drag
+    let d = cwdDebouncers.get(pane.id);
+    if (!d) {
+      d = makeDebouncer(250);
+      cwdDebouncers.set(pane.id, d);
+    }
+    d(() => {
+      sftp.cd(payload.path);
+    });
   });
   on('settings:changed', (s) => {
     state.settings = s;

@@ -873,6 +873,11 @@ export class TerminalPane {
       // backend notices would pollute the scrollback, and fatal states
       // surface through the term-exit event regardless.
       if (chunk.fatal) console.warn('terminal status:', chunk.text);
+    } else if (chunk.kind === 'cwd') {
+      // T11 (0.6.0): the shell reported its cwd (OSC 7, percent-decoded by
+      // the backend). Forwarded as an event; app.js decides WHETHER the file
+      // panel follows (selected pane, ssh spec, follow_cwd setting).
+      emit('term:cwd', { terminalId: this.terminalId, path: chunk.path });
     }
   }
 

@@ -9,6 +9,7 @@ import {
   forwardFromRow,
   rowFromForward,
 } from './sessionform.js';
+import { showMenu as showCtxMenu } from './menu.js';
 
 const GLYPH = { ssh: '⡿', local: '▢', serial: '⚙', rdp: '⊕', telnet: '⇄' };
 
@@ -361,48 +362,44 @@ export class SessionSidebar {
   }
 
   showMenu(x, y, s) {
-    const menu = document.createElement('div');
-    menu.className = 'ctx-menu';
-    const item = (label, fn) => {
-      const el = document.createElement('div');
-      el.className = 'ctx-item';
-      el.textContent = label;
-      el.addEventListener('click', () => {
-        menu.remove();
-        fn();
-      });
-      return el;
-    };
-    menu.appendChild(item(t('common.edit'), () => this.openDialog(s)));
-    menu.appendChild(item(t('common.delete'), async () => {
-      await this.store.deleteSession(s.id);
-      this.refresh();
-    }));
-    menu.appendChild(item(t('sidebar.duplicate'), async () => {
-      const copy = { ...s };
-      copy.id = crypto.randomUUID();
-      copy.name = t('sidebar.copyName', { name: s.name });
-      copy.last_used = null;
-      await this.store.saveSession(copy);
-      this.refresh();
-    }));
-    menu.style.left = `${x}px`;
-    menu.style.top = `${y}px`;
-    document.body.appendChild(menu);
-    // T7 (0.2.0): report the first item's rect (Edit) so the headless gate
-    // can click it — .ctx-menu carries zoom, so getBoundingClientRect is the
-    // only coordinate source that matches the rendered pixels.
-    const first = menu.firstChild;
+    // T4 (0.6.0): the .ctx-menu component moved to the shared frontend/js/
+    // menu.js (showMenu); this is now a thin wrapper keeping the sidebar's
+    // item set. The ctxedit rect log below is historical (T7, 0.2.0):
+    // ui-ssh-ext-gate.sh clicks the Edit item by it — keep emitting it.
+    showCtxMenu({
+      x,
+      y,
+      items: [
+        { id: 'edit', label: t('common.edit'), onClick: () => this.openDialog(s) },
+        {
+          id: 'delete',
+          label: t('common.delete'),
+          onClick: async () => {
+            await this.store.deleteSession(s.id);
+            this.refresh();
+          },
+        },
+        {
+          id: 'duplicate',
+          label: t('sidebar.duplicate'),
+          onClick: async () => {
+            const copy = { ...s };
+            copy.id = crypto.randomUUID();
+            copy.name = t('sidebar.copyName', { name: s.name });
+            copy.last_used = null;
+            await this.store.saveSession(copy);
+            this.refresh();
+          },
+        },
+      ],
+    });
+    const first = document.querySelector('.ctx-menu .ctx-item');
     if (first) {
       const r = first.getBoundingClientRect();
       _dbg(
         `ctxedit x=${Math.round(r.x)} y=${Math.round(r.y)} w=${Math.round(r.width)} h=${Math.round(r.height)}`
       );
     }
-    const close = () => {
-      menu.remove();
-    };
-    window.addEventListener('click', close, { once: true });
   }
 
   /// Modal form for creating/editing a session. `session` null = new.

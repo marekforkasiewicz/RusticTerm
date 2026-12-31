@@ -144,6 +144,24 @@ export async function openSettingsModal(current, opts = {}) {
     restoreLab.textContent = t('settings.restore');
     restoreWrap.appendChild(restoreLab);
 
+    // T9/T10 (0.6.0): follow_cwd — default ON, so `!== false` keeps old
+    // settings files (key absent) enabled; restore_tabs uses `!!` because
+    // ITS default is false.
+    const followWrap = document.createElement('label');
+    followWrap.className = 'form-field form-field-check';
+    const followCb = document.createElement('input');
+    followCb.type = 'checkbox';
+    followCb.id = 'settings-field-follow_cwd';
+    followCb.checked = s.follow_cwd !== false;
+    followWrap.appendChild(followCb);
+    const followLab = document.createElement('span');
+    followLab.textContent = t('settings.followCwd');
+    followWrap.appendChild(followLab);
+    const followHint = document.createElement('span');
+    followHint.className = 'field-hint';
+    followHint.textContent = t('settings.followCwdHint');
+    followWrap.appendChild(followHint);
+
     // T1: language — '' = follow system (None), 'pl'/'en' explicit.
     const langSel = document.createElement('select');
     langSel.id = 'settings-field-language';
@@ -174,6 +192,7 @@ export async function openSettingsModal(current, opts = {}) {
       scrollback: field(t('settings.scrollback'), scrollback),
       language: field(t('settings.language'), langSel),
       restore_tabs: restoreWrap,
+      follow_cwd: followWrap,
     };
     // Probe targets: the control inside each wrapper (kind = tag name).
     const probeNodes = {
@@ -184,6 +203,7 @@ export async function openSettingsModal(current, opts = {}) {
       scrollback: scrollback,
       language: langSel,
       restore_tabs: restoreCb,
+      follow_cwd: followCb,
     };
 
     // --- tabs + section panels (declarative; future sections = data only) ---
@@ -255,6 +275,13 @@ export async function openSettingsModal(current, opts = {}) {
       _dbg(
         `rect kind=button id=settings-apply x=${Math.round(arr.x)} y=${Math.round(arr.y)} w=${Math.round(arr.width)} h=${Math.round(arr.height)}`
       );
+      // T11 (0.6.0): the follow gate applies live (modal stays open) and
+      // then closes via Cancel — same re-probe-per-switch rule as save/apply
+      // (Cancel sits in .form-buttons, so its y moves with the section).
+      const cxr = cancel.getBoundingClientRect();
+      _dbg(
+        `rect kind=button id=settings-cancel x=${Math.round(cxr.x)} y=${Math.round(cxr.y)} w=${Math.round(cxr.width)} h=${Math.round(cxr.height)}`
+      );
       // Re-probe tab rects on every switch: the modal is center-aligned and
       // its width follows the active section's content, so switching sections
       // shifts every control horizontally — a rect captured at open goes
@@ -274,6 +301,7 @@ export async function openSettingsModal(current, opts = {}) {
     buttons.className = 'form-buttons';
     const cancel = document.createElement('button');
     cancel.type = 'button';
+    cancel.id = 'settings-cancel';
     cancel.textContent = t('common.cancel');
     cancel.addEventListener('click', () => overlay.remove());
     // 2026-12-30 (user request): Zastosuj applies the current field values
@@ -307,6 +335,7 @@ export async function openSettingsModal(current, opts = {}) {
         font_family: fontFamily.value,
         scrollback: parseInt(scrollback.value, 10) || 5000,
         restore_tabs: restoreCb.checked,
+        follow_cwd: followCb.checked,
         language: langSel.value || null,
       };
     }

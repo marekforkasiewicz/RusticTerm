@@ -20,8 +20,10 @@ Written with the help of local AI.
 - **SSH:** password, key (with passphrase), keyboard-interactive and SSH agent
   login. Jump host. Local, remote and dynamic (SOCKS) port forwarding. Host keys
   are checked, and you are asked on first contact or when a key changes.
-- **SFTP panel:** browse the server of an open SSH session, upload and download
-  with progress.
+- **SFTP panel:** browse the server of an open SSH session, upload (also by drag
+  and drop) and download with progress. Create, rename and delete files, change
+  permissions, edit a text file in place. The panel follows `cd` in the terminal
+  (bash, zsh, fish).
 - **RDP:** runs in a tab, with clipboard sync and resizing.
 - **Telnet, serial and local shell** in the same tabs. Serial has configurable
   baud rate, data bits, parity and stop bits.
@@ -36,7 +38,6 @@ Written with the help of local AI.
 
 Planned, not done yet. The order may change.
 
-- [ ] Files: rename, delete, permissions, drag and drop, edit a remote file in place
 - [ ] Many servers: session groups, open a whole group, macros, a command to run after connecting
 - [ ] Tunnel manager, master password, SSH key generator
 - [ ] Terminal: keyword highlighting, session log, warning before a multi-line paste
