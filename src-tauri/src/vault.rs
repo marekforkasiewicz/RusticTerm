@@ -172,6 +172,23 @@ pub fn migrate_at_startup(store: &crate::sessions::Store, put: &dyn Fn(&str, &st
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Touches the real OS keyring, so it only runs on request:
+    /// `cargo test legacy_password -- --ignored`
+    #[test]
+    #[ignore]
+    fn legacy_password_is_found_copied_and_forgotten() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let raw = |service: &str| keyring::Entry::new(service, &id).unwrap();
+        raw(LEGACY_SERVICE).set_password("old-secret").unwrap();
+
+        assert_eq!(load_password(&id).as_deref(), Some("old-secret"));
+        assert_eq!(raw(SERVICE).get_password().unwrap(), "old-secret");
+
+        forget_password(&id);
+        assert!(raw(SERVICE).get_password().is_err());
+        assert!(raw(LEGACY_SERVICE).get_password().is_err());
+    }
     use uuid::Uuid;
 
     fn ssh_spec(pw: Option<&str>) -> SessionSpec {

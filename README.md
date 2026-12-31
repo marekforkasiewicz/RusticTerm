@@ -47,10 +47,19 @@ just the feature name.
 
 ## Install
 
-There are no ready-made installers yet. For now, [build it from source](#build).
-Packages for Windows and Linux will appear on the [Releases](../../releases) page.
+Download from [Releases](../../releases). `SHA256SUMS` has the checksums.
 
-**Coming from Termix 0.5.0 or older?** That was the previous name of this app.
+| System | File |
+|---|---|
+| Windows 10/11 (64-bit) | `RusticTerm_<version>_x64-setup.exe` |
+| Ubuntu 22.04+, Debian 12+ | `RusticTerm_<version>_amd64.deb` |
+| Fedora and other RPM systems | `RusticTerm-<version>-1.x86_64.rpm` |
+| Other 64-bit Linux | `RusticTerm_<version>_amd64.AppImage` |
+
+The Windows installer is not code-signed, so SmartScreen may warn you. Check the
+checksum, or [build it yourself](#build).
+
+**Coming from Termix?** That was the previous name of this app.
 Sessions, settings, known hosts and saved passwords are carried over on first
 start. The old files stay where they were.
 

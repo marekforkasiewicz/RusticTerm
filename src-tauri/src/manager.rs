@@ -591,6 +591,7 @@ mod tests {
     /// 0.4.3: local shells must advertise true-color (COLORTERM=truecolor)
     /// so color-aware programs (vim/neovim/ls) emit 24-bit sequences.
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "uses /bin/sh")]
     async fn local_shell_sets_colorterm() {
         let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> =
             Arc::new(|_id, _reason| {});
@@ -613,6 +614,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "uses /bin/sh")]
     async fn local_shell_echo() {
         let (tx, rx) = exit_recorder();
         let tx = Mutex::new(Some(tx));
@@ -644,6 +646,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "uses /bin/sh")]
     async fn resize_while_running() {
         let (tx, _rx) = exit_recorder();
         let tx = Mutex::new(Some(tx));
@@ -671,6 +674,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(windows, ignore = "uses /bin/sh")]
     async fn flood_output_completes() {
         let (tx, rx) = exit_recorder();
         let tx = Mutex::new(Some(tx));
