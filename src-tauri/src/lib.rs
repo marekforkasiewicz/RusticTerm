@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod configio;
+pub mod fsutil;
 pub mod import;
 pub mod known_hosts;
 pub mod legacy;
@@ -574,9 +575,75 @@ fn clear_scrollback(state: State<'_, AppState>, session_id: String) {
 /// the webview's console was invisible to headless gates, so a broken
 /// frontend could look "healthy" in automation; every window 'error' and
 /// unhandled promise rejection is forwarded here and logged at warn level.
+///
+/// Messages prefixed `dbg:` are gate/layout diagnostics, not errors.
+/// They are dropped by default and only logged (info level, content
+/// unchanged, no "js error" wording) when RUSTICTERM_UI_DEBUG=1 — gates that
+/// read those probes set the env var themselves. Real JS errors are always
+/// logged at warn level, regardless of the flag.
 #[tauri::command]
 fn report_js_error(message: String) {
-    tracing::warn!(target: "rusticterm_lib::js", "js error: {message}");
+    // Only consult the env flag for dbg:-prefixed reports; real errors never
+    // depend on it (and this keeps the flag read off the hot error path).
+    let dbg_enabled = message.starts_with("dbg:") && dbg_reports_enabled();
+    match js_report_route(&message, dbg_enabled) {
+        JsReportRoute::Drop => {}
+        JsReportRoute::Info => {
+            tracing::info!(target: "rusticterm_lib::js", "{}", sanitize_js_error(&message));
+        }
+        JsReportRoute::Warn => {
+            tracing::warn!(target: "rusticterm_lib::js", "js error: {}", sanitize_js_error(&message));
+        }
+    }
+}
+
+/// Where a webview JS report goes. Pure decision, testable without
+/// env vars or a subscriber.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JsReportRoute {
+    /// `dbg:` diagnostic with RUSTICTERM_UI_DEBUG unset — dropped.
+    Drop,
+    /// `dbg:` diagnostic with RUSTICTERM_UI_DEBUG=1 — info level, content
+    /// unchanged so the gates' `dbg: ` / probe-substring greps keep working.
+    Info,
+    /// Real JS error — always warn level with the "js error: " prefix.
+    Warn,
+}
+
+/// Route a webview report. Only a leading `dbg:` marks a diagnostic;
+/// a message that merely mentions "dbg:" later is a real error.
+fn js_report_route(message: &str, dbg_enabled: bool) -> JsReportRoute {
+    if message.starts_with("dbg:") {
+        if dbg_enabled {
+            JsReportRoute::Info
+        } else {
+            JsReportRoute::Drop
+        }
+    } else {
+        JsReportRoute::Warn
+    }
+}
+
+/// RUSTICTERM_UI_DEBUG=1 opts into `dbg:` diagnostic lines. Only the
+/// exact value "1" enables them.
+fn dbg_reports_enabled() -> bool {
+    std::env::var("RUSTICTERM_UI_DEBUG")
+        .map(|v| v == "1")
+        .unwrap_or(false)
+}
+
+/// Cap on the length of a logged JS error report.
+const JS_ERROR_MAX_LEN: usize = 500;
+
+/// Sanitize a webview-reported error before it reaches the log: control
+/// characters (newlines, tabs, ESC, NUL…) become spaces so a single report
+/// can never forge log lines, and the entry is capped in length.
+fn sanitize_js_error(message: &str) -> String {
+    message
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(JS_ERROR_MAX_LEN)
+        .collect()
 }
 
 /// 0.4.2: version string for the settings modal (user request). Pure
@@ -656,15 +723,25 @@ pub fn run() {
         .join("rusticterm");
     // Up to 0.5.0 the app was called Termix: carry its data over once.
     legacy::migrate_config_dir(&config_dir);
-    let _ = std::fs::create_dir_all(&config_dir);
+    let _ = fsutil::ensure_dir_private(&config_dir);
+    // Tighten the config dir (0700) and every file the app knows about to
+    // 0600 before anything reads or writes them. Symlinks and unknown files
+    // are never touched.
+    fsutil::repair_private_perms(&config_dir);
     // M6 (deliberate ruling): append mode, not File::create's truncation —
     // log history survives restarts. The file is best-effort diagnostics at
     // info level only, so unbounded growth stays small in practice; stderr
     // remains the fallback when the file cannot be opened.
-    let log_result = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(config_dir.join("rusticterm.log"));
+    // on unix the log is born 0600 (it can contain input fragments and
+    // error messages).
+    let mut log_opts = std::fs::OpenOptions::new();
+    log_opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        log_opts.mode(fsutil::PRIVATE_FILE_MODE);
+    }
+    let log_result = log_opts.open(config_dir.join("rusticterm.log"));
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| "rusticterm_lib=info,tauri=warn".into());
     match log_result {
@@ -697,6 +774,11 @@ pub fn run() {
             // OS credential store; sessions.json.bak keeps the pristine copy.
             // Without a usable store the plaintext stays and a warning logs.
             vault::migrate_at_startup(&store, &vault::store_password);
+            // Once the migration is proven complete, drop the pristine
+            // plaintext backup; any doubt keeps it. This runs unconditionally —
+            // even when no migration happened this run — so a leftover .bak
+            // from a previous run is still cleaned up when it is safe to do so.
+            vault::cleanup_backup(&config_dir, &vault::load_password);
             let hostkeys = Arc::new(Mutex::new(KnownHosts::load(store.known_hosts_path())));
             let app_handle = app.handle().clone();
             let exit_handle = app_handle.clone();
@@ -862,6 +944,165 @@ mod tests {
         assert!(
             logged.contains("TypeError: undefined is not a function"),
             "js error missing from log: {logged:?}"
+        );
+    }
+
+    /// A webview error report must never forge log lines
+    /// (control chars become spaces) and never flood the log (length cap).
+    #[test]
+    fn sanitize_js_error_strips_control_chars() {
+        let out = super::sanitize_js_error("a\nb\r\t\x00\x1b[31mred\x1b[0m");
+        assert!(
+            !out.chars().any(|c| c.is_control()),
+            "no control chars may reach the log: {out:?}"
+        );
+        assert!(out.starts_with("a b"), "word separation kept: {out:?}");
+    }
+
+    #[test]
+    fn sanitize_js_error_caps_length() {
+        let out = super::sanitize_js_error(&"x".repeat(10_000));
+        assert_eq!(out.chars().count(), super::JS_ERROR_MAX_LEN);
+    }
+
+    // ---- `dbg:` diagnostics are opt-in via RUSTICTERM_UI_DEBUG ----
+    //
+    // `dbg:` lines (layout probes, gate aids) used to hit rusticterm.log at
+    // warn level on every run. They are now dropped unless the operator sets
+    // RUSTICTERM_UI_DEBUG=1; real JS errors are always logged as before.
+
+    /// Serializes the tests that mutate RUSTICTERM_UI_DEBUG (std::env is
+    /// process-global). Poison-tolerant: one failing assertion must not
+    /// cascade into unrelated env tests.
+    fn lock_ui_debug_env() -> std::sync::MutexGuard<'static, ()> {
+        static UI_DEBUG_ENV_LOCK: Mutex<()> = Mutex::new(());
+        UI_DEBUG_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Run `f` with a capturing subscriber installed as this thread's default
+    /// and return everything it logged. `set_default` is thread-local, so
+    /// this never interferes with other tests' subscribers.
+    fn capture_js_log(f: impl FnOnce()) -> String {
+        use std::io::Write;
+
+        struct Shared(Arc<Mutex<Vec<u8>>>);
+        impl Write for Shared {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.0.lock().unwrap().flush()
+            }
+        }
+
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let handle = Arc::clone(&buf);
+        let make = move || Shared(Arc::clone(&handle));
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter("rusticterm_lib=info")
+            .with_writer(make)
+            .finish();
+        // The guard resets the default when dropped; it must stay bound for
+        // the whole capture (NOT `let _ = ...`, which drops it immediately).
+        let _guard = tracing::subscriber::set_default(subscriber);
+        f();
+        let captured = buf.lock().unwrap();
+        String::from_utf8_lossy(&captured).to_string()
+    }
+
+    /// Pure decision table: dbg reports follow the env flag, real errors
+    /// always warn regardless of it.
+    #[test]
+    fn js_report_route_decisions() {
+        use super::JsReportRoute as R;
+        // dbg: dropped without the env flag, info with it.
+        assert_eq!(
+            super::js_report_route("dbg: rect kind=button x=1", false),
+            R::Drop
+        );
+        assert_eq!(
+            super::js_report_route("dbg: rect kind=button x=1", true),
+            R::Info
+        );
+        assert_eq!(super::js_report_route("dbg:", true), R::Info);
+        // Real errors: always warn, env flag irrelevant.
+        assert_eq!(
+            super::js_report_route("TypeError: undefined is not a function", false),
+            R::Warn
+        );
+        assert_eq!(
+            super::js_report_route("TypeError: undefined is not a function", true),
+            R::Warn
+        );
+        // A message that merely mentions dbg: mid-string is a real error.
+        assert_eq!(
+            super::js_report_route("Error: see dbg: docs", false),
+            R::Warn
+        );
+    }
+
+    /// The env flag: only the exact value "1" enables dbg reports.
+    #[test]
+    fn dbg_reports_enabled_reads_env() {
+        let _lock = lock_ui_debug_env();
+        std::env::remove_var("RUSTICTERM_UI_DEBUG");
+        assert!(
+            !super::dbg_reports_enabled(),
+            "unset must disable dbg reports"
+        );
+        std::env::set_var("RUSTICTERM_UI_DEBUG", "1");
+        assert!(super::dbg_reports_enabled(), "=1 must enable dbg reports");
+        std::env::set_var("RUSTICTERM_UI_DEBUG", "0");
+        assert!(!super::dbg_reports_enabled(), "=0 must disable dbg reports");
+        std::env::set_var("RUSTICTERM_UI_DEBUG", "");
+        assert!(
+            !super::dbg_reports_enabled(),
+            "empty must disable dbg reports"
+        );
+        std::env::remove_var("RUSTICTERM_UI_DEBUG");
+    }
+
+    /// End-to-end through report_js_error: without the env flag a dbg report
+    /// leaves the log completely empty; real errors still land in it.
+    #[test]
+    fn dbg_reports_dropped_by_default() {
+        let _lock = lock_ui_debug_env();
+        std::env::remove_var("RUSTICTERM_UI_DEBUG");
+        let logged = capture_js_log(|| {
+            super::report_js_error("dbg: rect kind=button id=btn-files x=10".to_string());
+        });
+        assert!(
+            !logged.contains("dbg:"),
+            "dbg reports must not reach the log by default: {logged:?}"
+        );
+        // Real errors are unaffected by the flag.
+        let logged = capture_js_log(|| {
+            super::report_js_error("TypeError: undefined is not a function".to_string());
+        });
+        assert!(
+            logged.contains("js error: TypeError: undefined is not a function"),
+            "real js errors must always be logged: {logged:?}"
+        );
+    }
+
+    /// End-to-end with the env flag: dbg reports reach the log with their
+    /// content unchanged (gates grep the `dbg: ` prefix and the probe
+    /// substrings) and without the words "js error".
+    #[test]
+    fn dbg_reports_reach_log_with_env_flag() {
+        let _lock = lock_ui_debug_env();
+        std::env::set_var("RUSTICTERM_UI_DEBUG", "1");
+        let logged = capture_js_log(|| {
+            super::report_js_error("dbg: rect kind=button id=btn-files x=10".to_string());
+        });
+        std::env::remove_var("RUSTICTERM_UI_DEBUG");
+        assert!(
+            logged.contains("dbg: rect kind=button id=btn-files x=10"),
+            "dbg content must reach the log unchanged with the env flag: {logged:?}"
+        );
+        assert!(
+            !logged.contains("js error"),
+            "dbg lines must not carry the js-error wording: {logged:?}"
         );
     }
 

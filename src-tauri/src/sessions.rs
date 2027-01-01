@@ -194,7 +194,7 @@ pub struct Settings {
     /// it from `Default`, which is ON (fail-safe: matching the frontend's
     /// `s.follow_cwd !== false` check in settings.js).
     pub follow_cwd: bool,
-    /// 0.6.2 (Marek 2027-01-01): resizable panels. Persisted widths of the
+    /// 0.6.2: resizable panels. Persisted widths of the
     /// file panel and the session sidebar in CSS px; the frontend clamps
     /// them to the window on apply (the STORED value survives a window
     /// shrink). Old settings files lack the keys — struct-level serde
@@ -203,7 +203,7 @@ pub struct Settings {
     pub panel_width: u32,
     pub sidebar_width: u32,
     /// 0.6.2: text size of the file panel + session list in px (11..24,
-    /// default 14 — Marek: 12/13 px was too small on 2560x1440 and a 125%
+    /// default 14 — 12/13 px was too small on 2560x1440 and a 125%
     /// laptop). Ctrl+wheel over the panel and the Appearance-tab field both
     /// edit it; the terminal's font_size stays independent.
     pub panel_font_size: u8,
@@ -223,7 +223,7 @@ impl Default for Settings {
             // T9 (0.6.0): follow_cwd defaults ON — old files load with the
             // feature enabled; users opt out via the General-tab toggle.
             follow_cwd: true,
-            // 0.6.2: the 0.6.1 CSS widths and Marek's 14 px panel default.
+            // 0.6.2: the 0.6.1 CSS widths and the 14 px panel default.
             panel_width: 300,
             sidebar_width: 220,
             panel_font_size: 14,
@@ -235,6 +235,17 @@ impl Default for Settings {
 struct SessionsFile {
     version: u32,
     sessions: Vec<Session>,
+}
+
+/// Strict parse of a sessions file. Unlike [`Store::read_sessions`]
+/// (which degrades a corrupt or missing file to an empty list), this returns
+/// `None` when the text does not parse — callers that must tell "corrupt"
+/// from "no sessions" (the post-migration backup cleanup) use this instead,
+/// so a corrupt sessions.json is never mistaken for an empty one.
+pub(crate) fn parse_sessions_file(text: &str) -> Option<Vec<Session>> {
+    serde_json::from_str::<SessionsFile>(text)
+        .ok()
+        .map(|f| f.sessions)
 }
 
 /// One enumerated serial port (real enumeration arrives with Task 8).
@@ -249,16 +260,22 @@ pub struct Store {
     /// Serializes read-modify-write cycles across concurrent Tauri command
     /// threads so upsert/delete/touch cannot lose updates (M2).
     lock: Mutex<()>,
+    /// Path of the `sessions.json.corrupt-*` copy made for the
+    /// CURRENT corruption event. Only touched under `lock` (from the
+    /// write_sessions path); interior mutability keeps Store usable behind
+    /// an Arc. One copy per corruption event — never one per read.
+    corrupt_copy: Mutex<Option<PathBuf>>,
 }
 
 impl Store {
     pub fn open(dir: PathBuf) -> Self {
-        if let Err(e) = fs::create_dir_all(&dir) {
+        if let Err(e) = crate::fsutil::ensure_dir_private(&dir) {
             tracing::warn!("could not create store dir {}: {}", dir.display(), e);
         }
         Store {
             dir,
             lock: Mutex::new(()),
+            corrupt_copy: Mutex::new(None),
         }
     }
 
@@ -290,11 +307,80 @@ impl Store {
     }
 
     fn write_sessions(&self, sessions: &[Session]) -> anyhow::Result<()> {
+        let path = self.sessions_path();
+        // Inspect what is CURRENTLY on disk before overwriting
+        // anything (callers hold the lock):
+        // - missing file → normal empty start, plain write;
+        // - unreadable file (e.g. no permissions) → never overwrite, error;
+        // - corrupt file → preserve the exact bytes first (one copy per
+        //   corruption event, never one per read), then replace.
+        match fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<SessionsFile>(&bytes) {
+                Ok(_) => self.clear_corrupt_copy(),
+                Err(_) => self.preserve_corrupt(&bytes)?,
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.clear_corrupt_copy(),
+            Err(e) => {
+                tracing::warn!("sessions.json unreadable ({e}); refusing to overwrite");
+                return Err(anyhow::anyhow!(
+                    "sessions.json unreadable ({e}); refusing to overwrite it"
+                ));
+            }
+        }
         let file = SessionsFile {
             version: 1,
             sessions: sessions.to_vec(),
         };
-        atomic_write_json(&self.sessions_path(), &file)
+        atomic_write_json(&path, &file)?;
+        // The event is over: the file parses again (or was created fresh).
+        self.clear_corrupt_copy();
+        Ok(())
+    }
+
+    /// Preserve the exact bytes of a corrupt sessions.json as
+    /// `sessions.json.corrupt-<unix>` (0600 from creation, never overwriting
+    /// an existing file, never writing through a symlink) BEFORE it gets
+    /// replaced. At most ONE copy per corruption event: `corrupt_copy`
+    /// remembers this event's copy, so repeated write attempts while the
+    /// file stays corrupt never stack copies. Any failure aborts the write —
+    /// the corrupt file is left untouched and the caller gets an error.
+    fn preserve_corrupt(&self, bytes: &[u8]) -> anyhow::Result<()> {
+        let have_copy = {
+            let guard = self.corrupt_copy.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .as_deref()
+                .map(|p| {
+                    fs::symlink_metadata(p)
+                        .map(|m| m.is_file())
+                        .unwrap_or(false)
+                })
+                .unwrap_or(false)
+        };
+        if have_copy {
+            return Ok(());
+        }
+        let unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let dst = self
+            .dir
+            .join(format!("{}{unix}", crate::fsutil::CORRUPT_BAK_PREFIX));
+        crate::fsutil::write_private_new(&dst, bytes)
+            .map_err(|e| anyhow::anyhow!("could not preserve corrupt sessions.json: {e}"))?;
+        // Fact only: the name carries a timestamp, no session data.
+        tracing::info!(
+            "preserved corrupt sessions.json as {}",
+            dst.file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
+        );
+        *self.corrupt_copy.lock().unwrap_or_else(|e| e.into_inner()) = Some(dst);
+        Ok(())
+    }
+
+    fn clear_corrupt_copy(&self) {
+        *self.corrupt_copy.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     pub fn list_sessions(&self) -> Vec<Session> {
@@ -311,7 +397,9 @@ impl Store {
         if bak.exists() || !src.exists() {
             return false;
         }
-        fs::copy(&src, &bak).is_ok()
+        // The pristine pre-migration copy keeps plaintext
+        // passwords — it is born 0600 regardless of the source's mode.
+        crate::fsutil::copy_private(&src, &bak).is_ok()
     }
 
     /// T3 (0.3.0): timestamped backup of sessions.json before a config
@@ -324,7 +412,7 @@ impl Store {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let dst = self.dir.join(format!("sessions.import-bak-{unix}.json"));
-        match fs::copy(self.sessions_path(), &dst) {
+        match crate::fsutil::copy_private(&self.sessions_path(), &dst) {
             Ok(_) => Some(dst),
             Err(_) => None,
         }
@@ -413,7 +501,7 @@ impl Store {
 
     /// Raw-string workspace persistence: the frontend owns the JSON shape.
     pub fn save_workspace(&self, text: &str) {
-        let _ = atomic_write_str(&self.workspace_path(), text);
+        let _ = crate::fsutil::atomic_write_str(&self.workspace_path(), text);
     }
 
     pub fn load_workspace(&self) -> String {
@@ -454,25 +542,8 @@ fn chrono_now() -> String {
 
 fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> anyhow::Result<()> {
     let text = serde_json::to_string_pretty(value)?;
-    atomic_write_str(path, &text)
-}
-
-fn atomic_write_str(path: &Path, text: &str) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name == "sessions.json" || name == "settings.json" || name == "workspace.json" {
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        }
-    }
-    fs::rename(&tmp, path)?;
-    Ok(())
+    crate::fsutil::atomic_write_str(path, &text)
+        .map_err(|e| anyhow::anyhow!("write {}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -484,6 +555,70 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let store = Store::open(dir.path().to_path_buf());
         (dir, store)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn store_open_creates_private_dir() {
+        // A fresh config dir is created owner-only (0700).
+        let d = TempDir::new().unwrap();
+        let sub = d.path().join("rusticterm");
+        let _store = Store::open(sub.clone());
+        assert_eq!(crate::fsutil::file_mode(&sub), 0o700);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn saved_session_file_is_private() {
+        let (_d, store) = tmp_store();
+        store.upsert_session(Session::new(
+            "a",
+            SessionSpec::Local {
+                shell: None,
+                args: vec![],
+            },
+        ));
+        assert_eq!(
+            crate::fsutil::file_mode(&store.dir.join("sessions.json")),
+            0o600
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn backup_sessions_once_is_private_regardless_of_source() {
+        // Sessions.json.bak is 0600 even when the source is
+        // 0644 (the script-seeded legacy state observed on this host).
+        let (_d, store) = tmp_store();
+        store.upsert_session(Session::new(
+            "a",
+            SessionSpec::Local {
+                shell: None,
+                args: vec![],
+            },
+        ));
+        crate::fsutil::set_mode(&store.dir.join("sessions.json"), 0o644);
+        assert!(store.backup_sessions_once());
+        assert_eq!(
+            crate::fsutil::file_mode(&store.dir.join("sessions.json.bak")),
+            0o600
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn backup_sessions_now_is_private_regardless_of_source() {
+        let (_d, store) = tmp_store();
+        store.upsert_session(Session::new(
+            "a",
+            SessionSpec::Local {
+                shell: None,
+                args: vec![],
+            },
+        ));
+        crate::fsutil::set_mode(&store.dir.join("sessions.json"), 0o644);
+        let bak = store.backup_sessions_now().expect("backup created");
+        assert_eq!(crate::fsutil::file_mode(&bak), 0o600);
     }
 
     #[test]
@@ -547,6 +682,214 @@ mod tests {
         let store = Store::open(dir.path().to_path_buf());
         assert!(store.list_sessions().is_empty());
         assert_eq!(store.get_settings(), Settings::default());
+    }
+
+    // --- A corrupt sessions.json must never be overwritten lossily ---
+
+    /// Paths of the preserved corrupt copies (`sessions.json.corrupt-*`) in
+    /// `dir`, sorted for deterministic assertions.
+    fn corrupt_copies(dir: &Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().starts_with("sessions.json.corrupt-"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Full data-loss scenario, end to end: corrupt sessions.json →
+    /// first write (adding a session) → reopen → startup cleanup. The corrupt
+    /// bytes must survive as `sessions.json.corrupt-<unix>` (0600), and the
+    /// .bak — whose password sessions no longer exist in the replaced live
+    /// file — must be KEPT even though the keyring still holds every password.
+    #[test]
+    fn corrupt_file_then_add_then_cleanup_keeps_backup_and_preserved_copy() {
+        let dir = TempDir::new().unwrap();
+        let base = dir.path();
+        // Pre-corruption state: a password session, backed up pristine.
+        let old = {
+            let s = Store::open(base.to_path_buf());
+            let saved = s.upsert_session(Session::new(
+                "stara",
+                SessionSpec::Ssh {
+                    host: "h".into(),
+                    port: 22,
+                    user: "u".into(),
+                    auth: SshAuth::Password("oldpw".into()),
+                    jump: None,
+                    forwards: Vec::new(),
+                    agent: false,
+                },
+            ));
+            assert!(s.backup_sessions_once(), "pristine backup must be created");
+            saved.id
+        };
+        // Disk damage: sessions.json no longer parses.
+        let corrupt = b"{\"version\": 1, \"sessions\": [{\"id\": ";
+        std::fs::write(base.join("sessions.json"), corrupt).unwrap();
+
+        // First write after the damage: adding a session.
+        let store = Store::open(base.to_path_buf());
+        store.upsert_session(Session::new(
+            "nowa",
+            SessionSpec::Local {
+                shell: None,
+                args: vec![],
+            },
+        ));
+
+        // The corrupt bytes survive 0600 under a timestamped name...
+        let copies = corrupt_copies(base);
+        assert_eq!(copies.len(), 1, "exactly one preserved copy per corruption");
+        assert_eq!(std::fs::read(&copies[0]).unwrap(), corrupt);
+        #[cfg(unix)]
+        assert_eq!(crate::fsutil::file_mode(&copies[0]), 0o600);
+        // ...and the live file parses with the new session.
+        let reopened = Store::open(base.to_path_buf());
+        let list = reopened.list_sessions();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "nowa");
+
+        // Cleanup at the next startup must NOT remove the .bak: even though
+        // the keyring still holds the old password, none of the backup's
+        // password sessions exists in the replaced sessions.json.
+        let mut map = std::collections::HashMap::new();
+        map.insert(old.to_string(), "oldpw".to_string());
+        let get = |id: &str| map.get(id).cloned();
+        let out = crate::vault::cleanup_backup(base, &get);
+        assert!(
+            matches!(out, crate::vault::BackupCleanup::Kept(_)),
+            "backup must survive: {out:?}"
+        );
+        assert!(base.join("sessions.json.bak").exists());
+    }
+
+    /// A write over a CORRUPT file preserves the exact bytes
+    /// first (one 0600 copy, timestamped name) and only then replaces it.
+    #[test]
+    fn corrupt_write_preserves_exact_bytes_before_replacing() {
+        let dir = TempDir::new().unwrap();
+        let corrupt = b"{\"version\": 1, \"ses";
+        fs::write(dir.path().join("sessions.json"), corrupt).unwrap();
+        let store = Store::open(dir.path().to_path_buf());
+        store
+            .write_sessions(&[Session::new(
+                "a",
+                SessionSpec::Local {
+                    shell: None,
+                    args: vec![],
+                },
+            )])
+            .expect("write over a corrupt file must succeed after preserving it");
+        let copies = corrupt_copies(dir.path());
+        assert_eq!(copies.len(), 1);
+        assert_eq!(fs::read(&copies[0]).unwrap(), corrupt);
+        #[cfg(unix)]
+        assert_eq!(crate::fsutil::file_mode(&copies[0]), 0o600);
+        // The live file now parses with the new session.
+        assert_eq!(store.list_sessions().len(), 1);
+    }
+
+    /// A MISSING file is a normal empty start — plain write,
+    /// no copy.
+    #[test]
+    fn missing_file_write_never_creates_a_corrupt_copy() {
+        let (_d, store) = tmp_store();
+        store.upsert_session(Session::new(
+            "a",
+            SessionSpec::Local {
+                shell: None,
+                args: vec![],
+            },
+        ));
+        assert!(corrupt_copies(&store.dir).is_empty());
+    }
+
+    /// An UNREADABLE file (no permissions) is NOT "missing":
+    /// the write fails and the file stays untouched — no copy either, since
+    /// the bytes cannot even be read to preserve them.
+    #[test]
+    #[cfg(unix)]
+    fn unreadable_sessions_file_is_never_overwritten() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("sessions.json");
+        let corrupt = b"{\"version\": 1, \"ses";
+        fs::write(&path, corrupt).unwrap();
+        crate::fsutil::set_mode(&path, 0o000);
+        let store = Store::open(dir.path().to_path_buf());
+        let err = store
+            .write_sessions(&[Session::new(
+                "a",
+                SessionSpec::Local {
+                    shell: None,
+                    args: vec![],
+                },
+            )])
+            .expect_err("an unreadable sessions.json must not be overwritten");
+        let _ = err;
+        crate::fsutil::set_mode(&path, 0o644); // restore so the check can read
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            corrupt,
+            "the file must be untouched"
+        );
+        assert!(
+            corrupt_copies(dir.path()).is_empty(),
+            "no copy without readable bytes"
+        );
+    }
+
+    /// "One copy per corruption event" — when this event's
+    /// copy already exists (an earlier write attempt preserved it but the
+    /// rewrite failed), a retry must NOT stack a second copy; the existing
+    /// one stays untouched.
+    #[test]
+    fn one_copy_per_corruption_event_not_per_write() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("sessions.json"), b"{{{ bad").unwrap();
+        let store = Store::open(dir.path().to_path_buf());
+        // An earlier attempt already preserved this event's bytes:
+        let existing = dir.path().join("sessions.json.corrupt-1");
+        fs::write(&existing, b"{{{ bad").unwrap();
+        *store.corrupt_copy.lock().unwrap() = Some(existing.clone());
+        store
+            .write_sessions(&[Session::new(
+                "a",
+                SessionSpec::Local {
+                    shell: None,
+                    args: vec![],
+                },
+            )])
+            .expect("write must succeed reusing the existing copy");
+        assert_eq!(
+            corrupt_copies(dir.path()).len(),
+            1,
+            "no second copy for the same event"
+        );
+        assert_eq!(
+            fs::read(&existing).unwrap(),
+            b"{{{ bad",
+            "the existing copy stays untouched"
+        );
+    }
+
+    /// "One copy per corruption, not a new one on every
+    /// read" — reading stays read-only; copies happen on the write path.
+    #[test]
+    fn reads_of_a_corrupt_file_never_create_a_copy() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("sessions.json"), b"{{{ not json").unwrap();
+        let store = Store::open(dir.path().to_path_buf());
+        for _ in 0..3 {
+            assert!(store.list_sessions().is_empty());
+        }
+        assert!(corrupt_copies(dir.path()).is_empty());
     }
 
     #[test]
@@ -721,7 +1064,7 @@ mod tests {
         assert!(store3.get_settings().follow_cwd);
     }
 
-    /// 0.6.2 (Marek): resizable panels + panel text size. Three new Settings
+    /// 0.6.2: resizable panels + panel text size. Three new Settings
     /// keys; an old settings file without them must load with the 0.6.2
     /// defaults (struct-level serde default — panel 300 px per the Claude
     /// review, name has priority), and the values round-trip through

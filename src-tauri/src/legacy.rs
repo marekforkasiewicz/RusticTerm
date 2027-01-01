@@ -4,7 +4,6 @@
 //! Passwords in the OS keyring are handled by `vault::load_password`, which
 //! falls back to the old service name.
 
-use std::fs;
 use std::path::Path;
 
 /// Directory name used by Termix, next to ours in the OS config directory.
@@ -29,34 +28,23 @@ pub fn migrate_config_dir(new_dir: &Path) -> usize {
     if new_dir.join("sessions.json").exists() || !old_dir.join("sessions.json").is_file() {
         return 0;
     }
-    if fs::create_dir_all(new_dir).is_err() {
+    if crate::fsutil::ensure_dir_private(new_dir).is_err() {
         return 0;
     }
     let mut copied = 0;
     for name in FILES {
         let (src, dst) = (old_dir.join(name), new_dir.join(name));
-        if src.is_file() && !dst.exists() && fs::copy(&src, &dst).is_ok() {
-            restrict(&dst);
+        if src.is_file() && !dst.exists() && crate::fsutil::copy_private(&src, &dst).is_ok() {
             copied += 1;
         }
     }
     copied
 }
 
-/// Owner-only access. On Windows the per-user profile ACL already does this.
-pub fn restrict(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn copies_known_files_once_and_keeps_the_old_ones() {

@@ -49,13 +49,7 @@ impl KnownHosts {
             hosts: self.map.clone(),
         };
         if let Ok(text) = serde_json::to_string_pretty(&file) {
-            if let Some(parent) = self.path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let tmp = self.path.with_extension("tmp");
-            if fs::write(&tmp, &text).is_ok() {
-                let _ = fs::rename(&tmp, &self.path);
-            }
+            let _ = crate::fsutil::atomic_write_str(&self.path, &text);
         }
     }
 }
@@ -90,5 +84,22 @@ mod tests {
         fs::write(&path, b"garbage!!!").unwrap();
         let kh = KnownHosts::load(path);
         assert!(kh.lookup("any:22").is_none());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn known_hosts_file_is_private() {
+        // Known_hosts goes through the shared private writer.
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("known_hosts.json");
+        let mut kh = KnownHosts::load(path.clone());
+        kh.insert(
+            "example.com:22".into(),
+            HostKey {
+                algorithm: "ssh-ed25519".into(),
+                fingerprint: "AA:BB".into(),
+            },
+        );
+        assert_eq!(crate::fsutil::file_mode(&path), 0o600);
     }
 }

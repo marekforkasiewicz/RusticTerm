@@ -87,16 +87,10 @@ impl ScrollbackStore {
     }
 
     fn write_doc(&self, doc: &Doc) {
-        if let Some(parent) = self.path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let tmp = self.path.with_extension("json.tmp");
+        // Terminal output can contain secrets — the sidecar
+        // goes through the shared private writer (0600 from creation).
         if let Ok(text) = serde_json::to_string_pretty(doc) {
-            if fs::write(&tmp, text).is_ok() {
-                // Terminal output can hold secrets: owner-only, like sessions.json.
-                crate::legacy::restrict(&tmp);
-                let _ = fs::rename(&tmp, &self.path);
-            }
+            let _ = crate::fsutil::atomic_write_str(&self.path, &text);
         }
     }
 
@@ -139,6 +133,17 @@ mod tests {
     fn line(i: usize) -> String {
         // 1024-byte line with a unique, ordered prefix.
         format!("{:06}{}", i, "y".repeat(1024 - 6))
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn scrollback_file_is_private() {
+        // Terminal output can contain secrets; the sidecar
+        // must be 0600 like every other config file.
+        let dir = tempfile::tempdir().unwrap();
+        let store = ScrollbackStore::open(dir.path());
+        store.save("s1", vec!["secret command".to_string()]);
+        assert_eq!(crate::fsutil::file_mode(store.path()), 0o600);
     }
 
     #[test]
