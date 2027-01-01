@@ -1,10 +1,10 @@
 # RusticTerm
 
-**Yet another SSH client, but free.** The goal is to build a Swiss Army knife
-for admins: every connection you need during the day in one window.
+**A free, open source SSH client with SFTP, RDP, telnet and serial in one window.**
+An alternative to MobaXterm and PuTTY for Windows and Linux. The goal is to build
+a Swiss Army knife for admins: every connection you need during the day in one place.
 
-SSH, SFTP, RDP, telnet, serial and a local shell, with tabs, split panes and
-saved sessions. A native desktop app for Windows and Linux, built with Rust and
+It has tabs, split panes, saved sessions and a local shell. A native desktop app for Windows and Linux, built with Rust and
 Tauri. No account, no subscription, no telemetry. MIT licence.
 
 Written with the help of local AI.
