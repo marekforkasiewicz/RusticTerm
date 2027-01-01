@@ -230,6 +230,11 @@ export class SftpPanel {
     /// token -> progress row element, so events and cancel buttons can find
     /// their row. Terminal states schedule removal (see _finishRow).
     this.rows = new Map();
+    /// 0.6.2: fired when the USER navigates (folder dblclick / breadcrumb
+    /// click) — app.js records it per pane so a first cwd report stops
+    /// short of yanking them back (cwd-follow point 2). Shell-driven cd()
+    /// does NOT fire it.
+    this.onUserNav = null;
     this.uploadBtn.addEventListener('click', () => this.fileInput.click());
     this.fileInput.addEventListener('change', () => this._onFilesPicked());
     this._bindDropZone(); // T5 (0.6.0): OS→panel drag & drop
@@ -272,6 +277,20 @@ export class SftpPanel {
     entry.path = p;
     _dbg(`sftpcd path=${p}`);
     this.refresh(entry, ++this.seq);
+  }
+
+  /// 0.6.2: the directory the panel currently shows for a pane (null = login
+  /// dir, undefined = no connection yet). app.js feeds this to the
+  /// cwd-follow decision so an already-shown dir never reloads (point 3).
+  displayedPath(paneId) {
+    const entry = this.conns.get(paneId);
+    return entry ? entry.path : undefined;
+  }
+
+  /// 0.6.2: true while the user has any row selected (login-dir first-report
+  /// guard, cwd-follow point 2b: a reload would clear the selection).
+  hasSelection() {
+    return this.sel.size > 0;
   }
 
   /// Show the panel for the selected pane (SSH specs only) and reconcile
@@ -377,6 +396,7 @@ export class SftpPanel {
       s.textContent = label;
       s.addEventListener('click', () => {
         entry.path = path || null;
+        if (this.onUserNav) this.onUserNav(); // 0.6.2: user navigation
         this.refresh(entry, ++this.seq);
       });
       this.crumbEl.appendChild(s);
@@ -433,6 +453,7 @@ export class SftpPanel {
       row.addEventListener('dblclick', () => {
         if (e.is_dir) {
           entry.path = joinPath(entry.path, e.name);
+          if (this.onUserNav) this.onUserNav(); // 0.6.2: user navigation
           this.refresh(entry, ++this.seq);
         } else {
           // T7 (0.6.0): REPURPOSED from download (spec §2) — files open in

@@ -9,6 +9,7 @@ import { openImportDialog } from './import.js';
 import { openExportDialog, initCfgImport } from './configio.js';
 import { initQuickConnect } from './quickconnect.js';
 import { SftpPanel, makeDebouncer } from './sftp.js';
+import { decideCwdFollow } from './cwd-follow.js';
 import { RetrySchedule, MAX_ATTEMPTS } from './reconnect.js';
 import { t, setLanguage, resolveLanguage, applyI18n } from './i18n.js';
 
@@ -263,15 +264,41 @@ async function boot() {
     _dbg(`connstate pane=${p.paneId} state=${p.state}`);
     updateStatus();
   });
-  // T11 (0.6.0): the shell reported its cwd (OSC 7 via a Cwd chunk). Follow
-  // ONLY for the selected/focused pane, ssh specs only, and while the
-  // follow_cwd setting is ON (default; N4). Per-pane trailing debounce —
-  // chatty hooks must not thrash the panel. The setting is read LIVE, so a
-  // mid-session toggle takes effect without reconnecting.
+  // T11 (0.6.0) / 0.6.2 fix (Marek bug 2027-01-01): the shell reported its
+  // cwd (OSC 7 via a Cwd chunk). The OLD handler dragged the panel back on
+  // EVERY report (ls/Enter prompts included) and cleared the selection. The
+  // decision now lives in the pure cwd-follow.js (node-tested): identical
+  // reports and already-shown dirs never move the panel; the first report
+  // after connect/reconnect is a reference point; a REAL cd still wins.
+  // State: refs keyed by PANE id. terminalId is only assigned once the SSH
+  // connect COMPLETES (terminal.js), but the user can navigate the panel
+  // before then (or the first report can race the navigation) — so the
+  // userNav flag must not depend on terminalId existing. Reconnect reset:
+  // terminal.js mints a NEW terminalId per connect, so a terminalId change
+  // on an incoming report means "fresh reference" (lastCwd null again).
+  // userNav deliberately SURVIVES a reconnect: once the user has taken
+  // control of the panel, no first report may yank them back.
+  const cwdRefs = new Map(); // paneId -> { terminalId, lastCwd, userNav }
+  function cwdRefFor(paneId) {
+    let r = cwdRefs.get(paneId);
+    if (!r) {
+      r = { terminalId: null, lastCwd: null, userNav: false };
+      cwdRefs.set(paneId, r);
+    }
+    return r;
+  }
   const cwdDebouncers = new Map(); // paneId -> debouncer
+  // 0.6.2: the user navigated the panel (folder dblclick / breadcrumb) —
+  // remember it per pane so the FIRST report stops short of yanking them
+  // back (point 2); a real cd still moves them (point 5).
+  sftp.onUserNav = () => {
+    if (!focused) return;
+    const tab = state.tabs.find((t) => t.id === focused.tabId);
+    const pane = tab ? tab.panes.find((p) => p.id === focused.paneId) : null;
+    if (pane) cwdRefFor(pane.id).userNav = true;
+  };
   on('term:cwd', (payload) => {
     if (!payload || !payload.terminalId) return;
-    if (state.settings && state.settings.follow_cwd === false) return;
     let pane = null;
     for (const t of state.tabs) {
       for (const p of t.panes) {
@@ -283,15 +310,37 @@ async function boot() {
       if (pane) break;
     }
     if (!pane || !pane.spec || pane.spec.type !== 'ssh') return;
-    if (!focused || focused.paneId !== pane.id) return; // background pane: no drag
+    const ref = cwdRefFor(pane.id);
+    if (ref.terminalId !== payload.terminalId) {
+      // Fresh connect or reconnect: new reference point (point 2).
+      ref.terminalId = payload.terminalId;
+      ref.lastCwd = null;
+    }
     let d = cwdDebouncers.get(pane.id);
     if (!d) {
       d = makeDebouncer(250);
       cwdDebouncers.set(pane.id, d);
     }
     d(() => {
-      sftp.cd(payload.path);
+      const dec = decideCwdFollow({
+        reportedPath: payload.path,
+        lastCwd: ref.lastCwd,
+        userNav: ref.userNav,
+        displayedPath: sftp.displayedPath(pane.id),
+        hasSelection: sftp.hasSelection(), // login-dir guard (point 2b)
+        followEnabled: !(state.settings && state.settings.follow_cwd === false),
+        focused: !!focused && focused.paneId === pane.id, // background: no drag
+      });
+      ref.lastCwd = dec.lastCwd; // unchanged when follow OFF / background (pt 4)
+      if (dec.navigate) sftp.cd(payload.path);
     });
+  });
+  // 0.6.2 (review): drop the cwd-follow state of a closed pane — the maps are
+  // keyed by pane id and nothing else prunes them (pane ids are never reused,
+  // but entries would otherwise pile up over a long session).
+  on('pane:closed', (p) => {
+    cwdRefs.delete(p.paneId);
+    cwdDebouncers.delete(p.paneId);
   });
   on('settings:changed', (s) => {
     state.settings = s;

@@ -176,6 +176,8 @@ export class TabManager {
       pane.userClosed = true;
       if (pane.connSchedule) pane.connSchedule.stop();
       paneView(pane).dispose();
+      // 0.6.2 (review): listeners (cwd-follow state) prune per closed pane.
+      emit('pane:closed', { paneId: pane.id });
     }
     state.tabs.splice(idx, 1);
     if (state.activeTabId === id) {
@@ -232,6 +234,10 @@ export class TabManager {
     if (pane.connSchedule) pane.connSchedule.stop();
     paneView(pane).dispose();
     owner.panes = owner.panes.filter((x) => x.id !== paneId);
+    // 0.6.2 (review): listeners (cwd-follow state) prune per closed pane.
+    // Emitted BEFORE the closeTab branch below: an emptied tab has no panes
+    // left for closeTab's loop to re-emit.
+    emit('pane:closed', { paneId });
     this._removeLeaf(owner.root, paneId);
     if (owner.panes.length === 0) {
       this.closeTab(owner.id);
