@@ -28,6 +28,12 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "publisher": "Marek Forkasiewicz",
+    "homepage": "https://marekforkasiewicz.github.io/RusticTerm/",
+    "copyright": "Copyright (c) 2026-2027 Marek Forkasiewicz",
+    "license": "MIT",
+    "category": "DeveloperTool",
+    "shortDescription": "SSH, SFTP, RDP, telnet and serial client",
     "icon": [
       "icons/icon.ico",
       "icons/icon.png",
