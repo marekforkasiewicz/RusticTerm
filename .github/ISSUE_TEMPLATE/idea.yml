@@ -1,0 +1,16 @@
+name: Something is missing
+description: Suggest a feature
+labels: [enhancement]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      description: Describe the task, not just the name of a feature.
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it today?
+      description: Another program, a script, or not at all.
