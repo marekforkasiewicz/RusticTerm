@@ -30,7 +30,7 @@ ironrdp-pdu = "0.12"
 # building RdpOutputEvent::Terminated fixtures; the production match arms never
 # need to name these types.
 ironrdp-session = "0.15"
-smallvec = "1"
+smallvec = "2"
 dirs = "7"
 base64 = "0.23"
 uuid = { version = "1", features = ["v4", "serde"] }
