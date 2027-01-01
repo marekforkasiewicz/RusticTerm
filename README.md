@@ -110,8 +110,8 @@ npm ci && npm run lint && npm test   # Node.js is needed only for these checks
 ## Code signing policy
 
 The Windows installers are not signed yet. The plan is to use the free code
-signing for open source projects provided by [SignPath.io](https://signpath.io),
-with a certificate by [SignPath Foundation](https://signpath.org).
+signing for open source projects from [SignPath Foundation](https://signpath.org).
+Nothing has been granted yet.
 
 - Committer, reviewer and approver: [Marek Forkasiewicz](https://github.com/marekforkasiewicz)
 - Only installers built by GitHub Actions from a tag in this repository will be

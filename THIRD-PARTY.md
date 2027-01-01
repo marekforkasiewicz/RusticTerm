@@ -770,3 +770,8 @@ From `cargo metadata`, for all platforms, including build and test dependencies.
 | [zvariant](https://github.com/z-galaxy/zbus/) | 5.15.1 | MIT |
 | [zvariant_derive](https://github.com/z-galaxy/zbus/) | 5.15.1 | MIT |
 | [zvariant_utils](https://github.com/z-galaxy/zbus/) | 4.2.0 | MIT |
+
+## Project page only (`docs/`)
+
+- Overpass and Overpass Mono fonts, SIL Open Font License 1.1 ([docs/fonts/OFL.txt](docs/fonts/OFL.txt)).
+  They are not part of the application.

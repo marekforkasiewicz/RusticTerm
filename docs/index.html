@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; font-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>RusticTerm: a free SSH, SFTP, RDP, telnet and serial client</title>
+<meta name="description" content="RusticTerm is a free, open source desktop client for system administrators. SSH, SFTP, RDP, telnet and serial in one window, on Windows and Linux. No account, no telemetry.">
+<link rel="canonical" href="https://marekforkasiewicz.github.io/RusticTerm/">
+<meta property="og:title" content="RusticTerm">
+<meta property="og:description" content="Free SSH, SFTP, RDP, telnet and serial client for Windows and Linux.">
+<meta property="og:image" content="https://marekforkasiewicz.github.io/RusticTerm/terminal-colors.png">
+<meta property="og:type" content="website">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header>
+  <a class="name" href="./"><img src="icon.png" alt="" width="32" height="32">RusticTerm</a>
+  <nav>
+    <a href="#download">Download</a>
+    <a href="https://github.com/marekforkasiewicz/RusticTerm">Source code</a>
+    <a href="https://github.com/marekforkasiewicz/RusticTerm/issues">Report a problem</a>
+  </nav>
+</header>
+
+<main>
+<section class="hero">
+  <h1>Every connection of an admin’s day, in one window</h1>
+  <p class="lead">RusticTerm is a free, open source client for SSH, SFTP, RDP, telnet and serial. It runs on Windows and Linux. There is no account, no subscription and no telemetry.</p>
+  <p class="actions">
+    <a class="button" href="#download">Download for Windows or Linux</a>
+    <a href="https://github.com/marekforkasiewicz/RusticTerm">Read the source</a>
+  </p>
+</section>
+
+<section class="demo" aria-label="Colour scheme demo">
+<pre class="term" tabindex="0"><b class="c2">admin@web-01</b>:<b class="c4">~/site</b>$ ls
+<b class="c4">conf</b>  <b class="c4">public</b>  <b class="c2">deploy.sh</b>  <b class="c1">backup.tar.gz</b>  <b class="c6">current</b>  <b class="c5">logo.png</b>  README.md
+<b class="c2">admin@web-01</b>:<b class="c4">~/site</b>$ git diff
+<b>diff --git a/conf/nginx.conf b/conf/nginx.conf</b>
+<span class="c6">@@ -12,4 +12,5 @@</span> server {
+     listen 443 ssl;
+<span class="c1">-    ssl_protocols TLSv1.2;</span>
+<span class="c2">+    ssl_protocols TLSv1.2 TLSv1.3;</span>
+<span class="c2">+    add_header X-Frame-Options DENY;</span>
+<b class="c2">admin@web-01</b>:<b class="c4">~/site</b>$ ./deploy.sh
+<span class="c2">[ ok ]</span>  nginx configuration is valid
+<span class="c3">[warn]</span>  certificate expires in 21 days
+<span class="c1">[fail]</span>  cache-02 did not answer
+<b class="c2">admin@web-01</b>:<b class="c4">~/site</b>$ <span class="cursor"> </span></pre>
+  <p id="pick">These are the 17 colour schemes that ship with the app. Pick one and this page wears it.</p>
+  <div id="schemes" role="group" aria-labelledby="pick"></div>
+</section>
+
+<section>
+  <h2>What it does today</h2>
+  <dl>
+    <div><dt>SSH</dt><dd>Sign in with a password, a key, an agent or keyboard-interactive. Go through a jump host. Forward local, remote and dynamic (SOCKS) ports. Host keys are checked, and you are asked when one is new or has changed.</dd></div>
+    <div><dt>Files</dt><dd>A panel next to the terminal shows the files of the same server. Upload by drag and drop, download, rename, delete, change permissions, or edit a text file in place.</dd></div>
+    <div><dt>RDP</dt><dd>Windows desktops open in a tab, with a shared clipboard and resizing.</dd></div>
+    <div><dt>Telnet and serial</dt><dd>For switches, routers and boards. Serial has adjustable speed, data bits, parity and stop bits.</dd></div>
+    <div><dt>Tabs and split panes</dt><dd>Put servers side by side and type into several of them at once.</dd></div>
+    <div><dt>Sessions</dt><dd>Search, recents and quick connect. Bring your list over from Tabby or <code>ssh_config</code>. Lost connections come back on their own.</dd></div>
+  </dl>
+  <figure>
+    <img src="screenshot.png" alt="RusticTerm with a list of sessions on the left and two terminals side by side" width="1280" height="800" loading="lazy">
+    <figcaption>The main window, with made-up servers.</figcaption>
+  </figure>
+</section>
+
+<section>
+  <h2>What it does not do yet</h2>
+  <p>This is an early version, and some things you may expect are missing: session groups, macros, a tunnel manager, a master password, VNC, X11 forwarding, and sound or shared drives in RDP. There is no macOS build.</p>
+  <p>Some secrets are still stored as plain text. Read the <a href="https://github.com/marekforkasiewicz/RusticTerm#security-notes">security notes</a> before you save passwords in it.</p>
+</section>
+
+<section id="download">
+  <h2>Download</h2>
+  <p>All files are on the <a href="https://github.com/marekforkasiewicz/RusticTerm/releases/latest">latest release page</a>. Choose the one for your system:</p>
+  <table>
+    <thead><tr><th scope="col">System</th><th scope="col">File</th></tr></thead>
+    <tbody>
+      <tr><td>Windows 10 and 11, 64-bit</td><td>the one ending in <code>-setup.exe</code></td></tr>
+      <tr><td>Ubuntu 22.04, Debian 12 and newer</td><td><code>.deb</code></td></tr>
+      <tr><td>Fedora and other RPM systems</td><td><code>.rpm</code></td></tr>
+      <tr><td>Other 64-bit Linux</td><td><code>.AppImage</code></td></tr>
+    </tbody>
+  </table>
+  <p><a class="button" href="https://github.com/marekforkasiewicz/RusticTerm/releases/latest">Open the latest release</a></p>
+  <h3>Windows shows a warning</h3>
+  <p>The installer is not signed yet, so SmartScreen may say that it protected your PC. Compare the file with <code>SHA256SUMS</code> from the release page. If it matches, choose “More info”, then “Run anyway”.</p>
+</section>
+
+<section>
+  <h2>Code signing policy</h2>
+  <p>We plan to apply for free code signing for open source projects from <a href="https://signpath.org">SignPath Foundation</a>. Nothing has been granted yet. Marek Forkasiewicz reviews the code and approves every release. The <a href="https://github.com/marekforkasiewicz/RusticTerm#code-signing-policy">full policy</a> is in the repository.</p>
+  <h3>Privacy</h3>
+  <p>This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. This page sets no cookies and loads nothing from other sites.</p>
+</section>
+
+<section>
+  <h2>How it is made</h2>
+  <p>RusticTerm is written in Rust and JavaScript with Tauri. Much of the code was written with the help of an AI model running on the author’s own computer. Marek Forkasiewicz designs and directs it, and automated tests, some of which drive the real window, check it.</p>
+</section>
+</main>
+
+<footer>
+  <p>MIT licence. By <a href="https://github.com/marekforkasiewicz">Marek Forkasiewicz</a>.</p>
+</footer>
+<script src="site.js"></script>
+</body>
+</html>

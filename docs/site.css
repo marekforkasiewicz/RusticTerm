@@ -1,0 +1,79 @@
+@font-face { font-family: Overpass; src: url(fonts/overpass.woff2) format('woff2'); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: 'Overpass Mono'; src: url(fonts/overpass-mono.woff2) format('woff2'); font-weight: 300 700; font-display: swap; }
+
+/* Defaults: the tokyo-night-day scheme. site.js replaces them. */
+:root {
+  --bg: #e1e2e7; --fg: #2b4a95; --term-fg: #3760bf; --link: #2b6bc4; --on-link: #fff;
+  --c1: #f52a65; --c2: #587539; --c3: #8c6c3e; --c4: #2e7de9; --c5: #9854f1; --c6: #007197;
+  --rule: color-mix(in srgb, var(--fg) 28%, var(--bg));
+  --raised: color-mix(in srgb, var(--fg) 7%, var(--bg));
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0 auto; max-width: 72rem; padding: 0 clamp(1.1rem, 4vw, 3rem);
+  background: var(--bg); color: var(--fg);
+  font: 400 1.125rem/1.6 Overpass, 'Segoe UI', sans-serif;
+}
+html { background: var(--bg); }
+a { color: var(--link); text-underline-offset: .18em; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--link); outline-offset: 3px; }
+code { font: 500 .93em 'Overpass Mono', monospace; }
+
+header { display: flex; flex-wrap: wrap; gap: .6rem 2rem; align-items: center; justify-content: space-between; padding: 1.4rem 0; }
+.name { display: flex; align-items: center; gap: .6rem; color: inherit; text-decoration: none; font-weight: 700; font-size: 1.25rem; }
+nav { display: flex; flex-wrap: wrap; gap: .3rem 1.5rem; }
+
+h1 { max-width: 17ch; margin: clamp(2rem, 7vw, 5rem) 0 1.4rem; font-weight: 800; font-size: clamp(2.5rem, 7.2vw, 5.1rem); line-height: 1.02; letter-spacing: -.025em; text-wrap: balance; }
+h2 { margin: 0 0 1.2rem; font-weight: 750; font-size: clamp(1.7rem, 3.6vw, 2.4rem); line-height: 1.15; letter-spacing: -.015em; }
+h3 { margin: 2rem 0 .3rem; font-size: 1.2rem; }
+p { max-width: 64ch; margin: 0 0 1rem; }
+.lead { font-size: clamp(1.15rem, 2vw, 1.35rem); max-width: 54ch; }
+.actions { display: flex; flex-wrap: wrap; gap: 1rem 1.8rem; align-items: center; margin: 2rem 0 0; }
+.button { display: inline-block; padding: .75rem 1.3rem .65rem; border-radius: 6px; background: var(--link); color: var(--on-link); font-weight: 700; text-decoration: none; }
+.button:hover { text-decoration: underline; }
+
+section { margin-top: clamp(4rem, 9vw, 7rem); }
+.hero { margin-top: 0; }
+.demo { margin-top: clamp(2.5rem, 6vw, 4rem); }
+
+.term {
+  margin: 0 0 1.4rem; padding: 1.3rem 1.5rem; overflow-x: auto;
+  border: 2px solid var(--rule); border-radius: 6px;
+  color: var(--term-fg); font: 400 clamp(.82rem, 1.6vw, 1.02rem)/1.55 'Overpass Mono', monospace;
+}
+.term b { font-weight: 700; }
+.c1 { color: var(--c1); } .c2 { color: var(--c2); } .c3 { color: var(--c3); }
+.c4 { color: var(--c4); } .c5 { color: var(--c5); } .c6 { color: var(--c6); }
+.cursor { background: var(--term-fg); }
+
+#schemes { display: flex; flex-wrap: wrap; gap: .5rem; }
+#schemes button {
+  display: flex; align-items: center; gap: .7rem; padding: .5rem .75rem .42rem;
+  border: 2px solid var(--rule); border-radius: 6px; font: 500 .9rem/1.3 'Overpass Mono', monospace; cursor: pointer;
+}
+#schemes button[aria-pressed='true'] { border-color: var(--link); box-shadow: 0 0 0 2px var(--link); }
+#schemes span { display: flex; gap: 3px; }
+#schemes i { width: 9px; height: 9px; border-radius: 2px; }
+
+dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 1.8rem 3.5rem; margin: 0 0 3rem; }
+dt { font-weight: 700; font-size: 1.2rem; }
+dd { margin: .15rem 0 0; max-width: 52ch; }
+figure { margin: 0; }
+img { max-width: 100%; }
+figure img { display: block; height: auto; border: 2px solid var(--rule); border-radius: 6px; }
+figcaption { margin-top: .6rem; font-size: 1rem; }
+
+table { border-collapse: collapse; margin: 1.2rem 0 1.8rem; }
+th, td { padding: .55rem 2.5rem .5rem 0; border-bottom: 1px solid var(--rule); text-align: left; vertical-align: top; }
+footer { margin-top: clamp(4rem, 9vw, 7rem); padding: 1.5rem 0 2.5rem; border-top: 2px solid var(--rule); }
+
+@media (prefers-reduced-motion: no-preference) {
+  html, body, .term { transition: background-color .25s, color .25s; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* Last, because the `font` shorthand above resets it. */
+code, .term, #schemes button { font-variant-ligatures: none; }
