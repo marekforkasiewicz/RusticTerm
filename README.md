@@ -167,9 +167,6 @@ It stands on other people's work, above all
 [Tabby](https://github.com/Eugeny/tabby). The full list is in
 [THIRD-PARTY.md](THIRD-PARTY.md).
 
-RusticTerm is not affiliated with MobaXterm, Tabby or
-[Termix-SSH](https://github.com/Termix-SSH/Termix).
-
 ## Licence
 
 [MIT](LICENSE)
