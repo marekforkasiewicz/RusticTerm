@@ -58,7 +58,8 @@ jobs:
         run: |
           mkdir out
           find src-tauri/target/release/bundle -type f \
-            \( -name '*-setup.exe' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) \
+            \( -name 'RusticTerm*-setup.exe' -o -name 'RusticTerm*.deb' \
+               -o -name 'RusticTerm*.rpm' -o -name 'RusticTerm*.AppImage' \) \
             -exec cp {} out/ \;
           ls -l out
           test -n "$(ls out)"
