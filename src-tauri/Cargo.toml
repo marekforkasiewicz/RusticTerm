@@ -1,6 +1,6 @@
 [package]
 name = "rusticterm"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2021"
 description = "Free SSH, SFTP, RDP, telnet and serial client for admins"
 license = "MIT"
