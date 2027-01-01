@@ -32,7 +32,12 @@ pub fn store_password(session_id: &str, password: &str) -> Result<(), String> {
 /// Load a session password from the OS keyring; None when missing or the
 /// keyring is unavailable (callers fall back to the sessions.json copy).
 pub fn load_password(session_id: &str) -> Option<String> {
-    let read = |service| keyring::Entry::new(service, session_id).ok()?.get_password().ok();
+    let read = |service| {
+        keyring::Entry::new(service, session_id)
+            .ok()?
+            .get_password()
+            .ok()
+    };
     if let Some(pw) = read(SERVICE) {
         return Some(pw);
     }
@@ -149,7 +154,10 @@ pub fn migrate_plaintext_passwords(
 /// copy), move plaintext passwords into the credential store, and rewrite
 /// sessions.json with the stripped specs. `put` is injectable for tests;
 /// production passes `store_password`. Returns the number migrated.
-pub fn migrate_at_startup(store: &crate::sessions::Store, put: &dyn Fn(&str, &str) -> Result<(), String>) -> usize {
+pub fn migrate_at_startup(
+    store: &crate::sessions::Store,
+    put: &dyn Fn(&str, &str) -> Result<(), String>,
+) -> usize {
     let mut sessions = store.list_sessions();
     if !sessions.iter().any(|s| password_of(&s.spec).is_some()) {
         return 0;
@@ -322,9 +330,18 @@ mod tests {
         assert!(matches!(sessions[3].spec, SessionSpec::Local { .. }));
 
         let map = fake.lock().unwrap();
-        assert_eq!(map.get(&sessions[0].id.to_string()).map(String::as_str), Some("secret-a"));
-        assert_eq!(map.get(&sessions[1].id.to_string()).map(String::as_str), Some("secret-b"));
-        assert_eq!(map.get(&sessions[2].id.to_string()).map(String::as_str), Some("secret-r"));
+        assert_eq!(
+            map.get(&sessions[0].id.to_string()).map(String::as_str),
+            Some("secret-a")
+        );
+        assert_eq!(
+            map.get(&sessions[1].id.to_string()).map(String::as_str),
+            Some("secret-b")
+        );
+        assert_eq!(
+            map.get(&sessions[2].id.to_string()).map(String::as_str),
+            Some("secret-r")
+        );
         assert_eq!(map.len(), 3);
     }
 
@@ -380,23 +397,41 @@ mod tests {
         let n = super::migrate_at_startup(&store, &put);
         assert_eq!(n, 1);
         assert_eq!(
-            fake.lock().unwrap().get(&a.id.to_string()).map(String::as_str),
+            fake.lock()
+                .unwrap()
+                .get(&a.id.to_string())
+                .map(String::as_str),
             Some("secret-a")
         );
 
         // The live file must no longer carry the plaintext.
         let cur = std::fs::read_to_string(dir.path().join("sessions.json")).unwrap();
-        assert!(!cur.contains("secret-a"), "plaintext must be stripped from sessions.json");
+        assert!(
+            !cur.contains("secret-a"),
+            "plaintext must be stripped from sessions.json"
+        );
         let store2 = crate::sessions::Store::open(dir.path().to_path_buf());
         let list = store2.list_sessions();
         assert_eq!(list.len(), 2);
-        let ssh = list.iter().find(|s| s.id == a.id).expect("ssh session kept");
-        assert!(matches!(ssh.spec, SessionSpec::Ssh { auth: SshAuth::Interactive, .. }));
+        let ssh = list
+            .iter()
+            .find(|s| s.id == a.id)
+            .expect("ssh session kept");
+        assert!(matches!(
+            ssh.spec,
+            SessionSpec::Ssh {
+                auth: SshAuth::Interactive,
+                ..
+            }
+        ));
         assert!(list.iter().any(|s| s.id == l.id));
 
         // The backup keeps the pristine pre-migration copy.
         let bak = std::fs::read_to_string(dir.path().join("sessions.json.bak")).unwrap();
-        assert!(bak.contains("secret-a"), "backup must keep the original plaintext");
+        assert!(
+            bak.contains("secret-a"),
+            "backup must keep the original plaintext"
+        );
     }
 
     /// F6: filling must treat an EMPTY stored password as missing, so a

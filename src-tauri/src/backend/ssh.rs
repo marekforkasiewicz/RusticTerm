@@ -15,7 +15,7 @@ use russh::keys::agent::client::{AgentClient, AgentStream};
 use russh::keys::agent::AgentIdentity;
 use russh::keys::{load_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::ChannelMsg;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::backend::osc7::{
     bash_snippet, fish_snippet, parse_probe_answer, probe_line, zsh_snippet, Osc7Parser, ShellKind,
@@ -76,7 +76,10 @@ impl client::Handler for SshHandler {
         if let PublicKeyOrCertificate::PublicKey { key, .. } = server_public_key {
             let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
             let algorithm = key.algorithm().to_string();
-            let ok = self.resolver.confirm(&self.host_label, &fingerprint, &algorithm).await;
+            let ok = self
+                .resolver
+                .confirm(&self.host_label, &fingerprint, &algorithm)
+                .await;
             if !ok {
                 self.rejected.store(true, Ordering::SeqCst);
             }
@@ -188,7 +191,18 @@ pub(crate) async fn connect_stream(
     .await
     .map_err(|_| "ssh connect timed out".to_string())?
     .map_err(|e| format!("ssh connect: {e}"))?;
-    session_over(stream, host, port, user, auth, false, Vec::new(), hostkey, auth_prompt).await
+    session_over(
+        stream,
+        host,
+        port,
+        user,
+        auth,
+        false,
+        Vec::new(),
+        hostkey,
+        auth_prompt,
+    )
+    .await
 }
 
 /// T6 (0.2.0): run the SSH handshake (id exchange, host-key gate, auth) over
@@ -289,7 +303,10 @@ where
 
 /// T6 (0.2.0): direct TCP + full handshake (no jump). Shared by run() so the
 /// agent flag and -R registrations flow into the handler.
-async fn connect_direct(ssh: &SshBackendOptions, remotes: &[(u32, String, u16)]) -> Result<SshHandle, String> {
+async fn connect_direct(
+    ssh: &SshBackendOptions,
+    remotes: &[(u32, String, u16)],
+) -> Result<SshHandle, String> {
     let stream = tokio::time::timeout(
         Duration::from_secs(120),
         tokio::net::TcpStream::connect((ssh.host.as_str(), ssh.port)),
@@ -342,12 +359,7 @@ async fn connect_via_jump(
     )
     .await?;
     let tunneled = jh
-        .channel_open_direct_tcpip(
-            ssh.host.clone(),
-            ssh.port as u32,
-            ssh.host.clone(),
-            0u32,
-        )
+        .channel_open_direct_tcpip(ssh.host.clone(), ssh.port as u32, ssh.host.clone(), 0u32)
         .await
         .map_err(|e| format!("jump tunnel: {e}"))?;
     let inner = session_over(
@@ -425,12 +437,13 @@ pub fn agent_socket_from(sock: Option<&str>) -> Option<std::path::PathBuf> {
 /// shared by both transports.
 async fn authenticate_agent(handle: &mut SshHandle, user: &str) -> Result<bool, String> {
     #[cfg(unix)]
-    let mut agent =
-        AgentClient::connect_env().await.map_err(|e| format!("ssh-agent: {e}"))?;
+    let mut agent = AgentClient::connect_env()
+        .await
+        .map_err(|e| format!("ssh-agent: {e}"))?;
     #[cfg(windows)]
     let mut agent = {
-        let pipe = agent_socket()
-            .ok_or_else(|| "ssh-agent: SSH_AUTH_SOCK is not set".to_string())?;
+        let pipe =
+            agent_socket().ok_or_else(|| "ssh-agent: SSH_AUTH_SOCK is not set".to_string())?;
         AgentClient::connect_named_pipe(pipe)
             .await
             .map_err(|e| format!("ssh-agent: {e}"))?
@@ -460,12 +473,21 @@ where
     }
     for id in &identities {
         let attempt = match id {
-            AgentIdentity::PublicKey { key, .. } => handle
-                .authenticate_publickey_with(user.to_string(), key.clone(), None, agent)
-                .await,
-            AgentIdentity::Certificate { certificate, .. } => handle
-                .authenticate_certificate_with(user.to_string(), certificate.clone(), None, agent)
-                .await,
+            AgentIdentity::PublicKey { key, .. } => {
+                handle
+                    .authenticate_publickey_with(user.to_string(), key.clone(), None, agent)
+                    .await
+            }
+            AgentIdentity::Certificate { certificate, .. } => {
+                handle
+                    .authenticate_certificate_with(
+                        user.to_string(),
+                        certificate.clone(),
+                        None,
+                        agent,
+                    )
+                    .await
+            }
         };
         if let Ok(res) = attempt {
             if res.success() {
@@ -575,7 +597,10 @@ pub(crate) async fn establish_forwards(
 /// T6 (0.2.0): minimal SOCKS proxy for -D. Speaks SOCKS5 (no-auth greeting +
 /// CONNECT with IPv4/domain/IPv6 targets) and SOCKS4. Each CONNECT opens a
 /// direct-tcpip channel to the requested destination and bridges it.
-async fn socks_serve(mut tcp: tokio::net::TcpStream, handle: &Arc<SshHandle>) -> std::io::Result<()> {
+async fn socks_serve(
+    mut tcp: tokio::net::TcpStream,
+    handle: &Arc<SshHandle>,
+) -> std::io::Result<()> {
     let mut head = [0u8; 2];
     tcp.read_exact(&mut head).await?;
     match head[0] {
@@ -604,7 +629,8 @@ async fn socks_serve(mut tcp: tokio::net::TcpStream, handle: &Arc<SshHandle>) ->
             tcp.read_exact(&mut req).await?;
             if req[1] != 1 {
                 // Not CONNECT: generic failure.
-                tcp.write_all(&[5u8, 1u8, 0u8, 1u8, 0, 0, 0, 0, 0, 0]).await?;
+                tcp.write_all(&[5u8, 1u8, 0u8, 1u8, 0, 0, 0, 0, 0, 0])
+                    .await?;
                 return Ok(());
             }
             let host = match req[3] {
@@ -630,7 +656,8 @@ async fn socks_serve(mut tcp: tokio::net::TcpStream, handle: &Arc<SshHandle>) ->
                     format!("[{}]", hextets.join(":"))
                 }
                 other => {
-                    tcp.write_all(&[5u8, 8u8, 0u8, 1u8, 0, 0, 0, 0, 0, 0]).await?;
+                    tcp.write_all(&[5u8, 8u8, 0u8, 1u8, 0, 0, 0, 0, 0, 0])
+                        .await?;
                     let _ = other;
                     return Ok(());
                 }
@@ -664,12 +691,15 @@ async fn open_and_bridge(
             } else {
                 [0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
             };
-            return tcp.write_all(&reply[..if socks_ver == 5 { 10 } else { 2 }]).await;
+            return tcp
+                .write_all(&reply[..if socks_ver == 5 { 10 } else { 2 }])
+                .await;
         }
     };
     if socks_ver == 5 {
         // Success: VER REP RSV ATYP + bind address (all zeros).
-        tcp.write_all(&[5u8, 0u8, 0u8, 1u8, 0, 0, 0, 0, 0, 0]).await?;
+        tcp.write_all(&[5u8, 0u8, 0u8, 1u8, 0, 0, 0, 0, 0, 0])
+            .await?;
     } else {
         // SOCKS4 success: NULL byte + status 92 + bind address.
         tcp.write_all(&[0u8, 92u8, 0, 0, 0, 0, 0, 0]).await?;
@@ -695,11 +725,11 @@ pub async fn run(spec: &SessionSpec, mut io: BackendIo, ssh: SshBackendOptions) 
         .forwards
         .iter()
         .filter_map(|f| match f {
-            Forward::Remote { bind_port, dest_host, dest_port } => Some((
-                *bind_port as u32,
-                dest_host.clone(),
-                *dest_port,
-            )),
+            Forward::Remote {
+                bind_port,
+                dest_host,
+                dest_port,
+            } => Some((*bind_port as u32, dest_host.clone(), *dest_port)),
             _ => None,
         })
         .collect();
@@ -1097,7 +1127,9 @@ impl CwdPump {
         while let Some(pos) = s.rfind("\x1b[") {
             let seq = &s[pos + 2..];
             let is_sgr = seq.ends_with('m')
-                && seq[..seq.len() - 1].bytes().all(|b| b.is_ascii_digit() || b == b';');
+                && seq[..seq.len() - 1]
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b';');
             if !is_sgr {
                 break;
             }
@@ -1181,11 +1213,7 @@ mod tests {
     impl server::Handler for TestSshServer {
         type Error = russh::Error;
 
-        async fn auth_password(
-            &mut self,
-            user: &str,
-            password: &str,
-        ) -> Result<Auth, Self::Error> {
+        async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
             if self.accept_password && user == "u" && password == "pw" {
                 Ok(Auth::Accept)
             } else {
@@ -1218,8 +1246,7 @@ mod tests {
                 None => Ok(Auth::Partial {
                     name: std::borrow::Cow::Borrowed(""),
                     instructions: std::borrow::Cow::Borrowed(""),
-                    prompts: vec![(std::borrow::Cow::Borrowed("Password:"), false)]
-                        .into(),
+                    prompts: vec![(std::borrow::Cow::Borrowed("Password:"), false)].into(),
                 }),
                 Some(mut resp) => {
                     let mut answers = Vec::new();
@@ -1321,7 +1348,9 @@ mod tests {
 
     /// Start the test server on an ephemeral port; returns the port.
     async fn start_test_server(accept_password: bool, accept_key: bool, accept_kbd: bool) -> u16 {
-        start_test_server_ex(accept_password, accept_key, accept_kbd).await.0
+        start_test_server_ex(accept_password, accept_key, accept_kbd)
+            .await
+            .0
     }
 
     /// T6 (0.2.0): like [`start_test_server`] but also returns the shared slot
@@ -1427,14 +1456,11 @@ mod tests {
             crate::manager::ManagerEvents {
                 on_exit,
                 on_hostkey: Arc::new(move |req: crate::manager::HostKeyRequest| {
-                    events_cb
-                        .lock()
-                        .unwrap()
-                        .push((
-                            req.host.clone(),
-                            req.fingerprint.clone(),
-                            req.old_fingerprint.clone(),
-                        ));
+                    events_cb.lock().unwrap().push((
+                        req.host.clone(),
+                        req.fingerprint.clone(),
+                        req.old_fingerprint.clone(),
+                    ));
                 }),
                 on_auth: Arc::new(move |req: crate::manager::AuthPromptRequest| {
                     auth_cb.lock().unwrap().push((
@@ -1489,11 +1515,20 @@ mod tests {
         let env = make_env(on_exit, known);
         let id = env
             .mgr
-            .open(ssh_spec(port, SshAuth::Password("pw".into())), (24, 80), Arc::new(env.sink.clone()))
+            .open(
+                ssh_spec(port, SshAuth::Password("pw".into())),
+                (24, 80),
+                Arc::new(env.sink.clone()),
+            )
             .await
             .unwrap();
         let ok = wait_until(Duration::from_secs(15), || {
-            env.sink.0.lock().unwrap().windows(7).any(|w| w == b"SSH_OK\n")
+            env.sink
+                .0
+                .lock()
+                .unwrap()
+                .windows(7)
+                .any(|w| w == b"SSH_OK\n")
         })
         .await;
         assert!(ok, "expected SSH_OK banner");
@@ -1507,7 +1542,10 @@ mod tests {
         assert!(ready, "shell channel or server handle not captured");
         let ch = shell_channels.lock().unwrap().unwrap();
         let handle = handles.lock().unwrap().clone().unwrap();
-        handle.close(ch).await.expect("server-side channel close failed");
+        handle
+            .close(ch)
+            .await
+            .expect("server-side channel close failed");
 
         let reason = tokio::time::timeout(Duration::from_secs(15), rx)
             .await
@@ -1537,11 +1575,20 @@ mod tests {
         let env = make_env(on_exit, known);
         let id = env
             .mgr
-            .open(ssh_spec(port, SshAuth::Password("pw".into())), (24, 80), Arc::new(env.sink.clone()))
+            .open(
+                ssh_spec(port, SshAuth::Password("pw".into())),
+                (24, 80),
+                Arc::new(env.sink.clone()),
+            )
             .await
             .unwrap();
         let got_ok = wait_until(Duration::from_secs(15), || {
-            env.sink.0.lock().unwrap().windows(7).any(|w| w == b"SSH_OK\n")
+            env.sink
+                .0
+                .lock()
+                .unwrap()
+                .windows(7)
+                .any(|w| w == b"SSH_OK\n")
         })
         .await;
         assert!(got_ok, "expected SSH_OK banner");
@@ -1556,7 +1603,10 @@ mod tests {
             .await
             .expect("exit timed out")
             .expect("exit send failed");
-        assert!(matches!(reason, ExitReason::Clean(_) | ExitReason::Error(_)));
+        assert!(matches!(
+            reason,
+            ExitReason::Clean(_) | ExitReason::Error(_)
+        ));
         assert_eq!(env.mgr.count(), 0);
     }
 
@@ -1579,7 +1629,11 @@ mod tests {
         let env = make_env(on_exit, vec![]);
         let _id = env
             .mgr
-            .open(ssh_spec(port, SshAuth::Password("pw".into())), (24, 80), Arc::new(env.sink.clone()))
+            .open(
+                ssh_spec(port, SshAuth::Password("pw".into())),
+                (24, 80),
+                Arc::new(env.sink.clone()),
+            )
             .await
             .unwrap();
         let reason = tokio::time::timeout(Duration::from_secs(12), rx)
@@ -1630,7 +1684,12 @@ mod tests {
             .await
             .unwrap();
         let got_ok = wait_until(Duration::from_secs(15), || {
-            env.sink.0.lock().unwrap().windows(7).any(|w| w == b"SSH_OK\n")
+            env.sink
+                .0
+                .lock()
+                .unwrap()
+                .windows(7)
+                .any(|w| w == b"SSH_OK\n")
         })
         .await;
         assert!(got_ok, "expected SSH_OK with key auth");
@@ -1658,7 +1717,11 @@ mod tests {
         // --- reject path ---
         let id1 = env
             .mgr
-            .open(ssh_spec(port, SshAuth::Password("pw".into())), (24, 80), Arc::new(env.sink.clone()))
+            .open(
+                ssh_spec(port, SshAuth::Password("pw".into())),
+                (24, 80),
+                Arc::new(env.sink.clone()),
+            )
             .await
             .unwrap();
         let asked = wait_until(Duration::from_secs(15), || {
@@ -1679,7 +1742,11 @@ mod tests {
         let counter2 = Arc::clone(&counter);
         let id2 = env
             .mgr
-            .open(ssh_spec(port, SshAuth::Password("pw".into())), (24, 80), Arc::new(env.sink.clone()))
+            .open(
+                ssh_spec(port, SshAuth::Password("pw".into())),
+                (24, 80),
+                Arc::new(env.sink.clone()),
+            )
             .await
             .unwrap();
         let asked2 = wait_until(Duration::from_secs(15), || {
@@ -1690,7 +1757,12 @@ mod tests {
         let (_, fp2, _) = env.events.lock().unwrap()[1].clone();
         env.mgr.resolve_host_key(&fp2, true);
         let got_ok = wait_until(Duration::from_secs(15), || {
-            env.sink.0.lock().unwrap().windows(7).any(|w| w == b"SSH_OK\n")
+            env.sink
+                .0
+                .lock()
+                .unwrap()
+                .windows(7)
+                .any(|w| w == b"SSH_OK\n")
         })
         .await;
         assert!(got_ok, "accepted connection should proceed");
@@ -1722,7 +1794,11 @@ mod tests {
         let env = make_env(on_exit, known);
         let id = env
             .mgr
-            .open(ssh_spec(port, SshAuth::Interactive), (24, 80), Arc::new(env.sink.clone()))
+            .open(
+                ssh_spec(port, SshAuth::Interactive),
+                (24, 80),
+                Arc::new(env.sink.clone()),
+            )
             .await
             .unwrap();
 
@@ -1742,7 +1818,12 @@ mod tests {
         // Answer with the correct password; the session must proceed.
         env.mgr.resolve_auth_prompt(id, vec!["pw".to_string()]);
         let got_ok = wait_until(Duration::from_secs(15), || {
-            env.sink.0.lock().unwrap().windows(7).any(|w| w == b"SSH_OK\n")
+            env.sink
+                .0
+                .lock()
+                .unwrap()
+                .windows(7)
+                .any(|w| w == b"SSH_OK\n")
         })
         .await;
         assert!(got_ok, "answered challenge should authenticate");
@@ -1751,7 +1832,10 @@ mod tests {
             .await
             .expect("exit timed out")
             .expect("exit send failed");
-        assert!(matches!(reason, ExitReason::Clean(_) | ExitReason::Error(_)));
+        assert!(matches!(
+            reason,
+            ExitReason::Clean(_) | ExitReason::Error(_)
+        ));
         assert_eq!(env.mgr.count(), 0);
     }
 
@@ -1854,7 +1938,10 @@ mod tests {
                     let _ = t.send(reason);
                 }
             });
-        let env = make_env(on_exit, vec![(format!("127.0.0.1:{port}"), alg, old_fp.clone())]);
+        let env = make_env(
+            on_exit,
+            vec![(format!("127.0.0.1:{port}"), alg, old_fp.clone())],
+        );
         let _id = env
             .mgr
             .open(
@@ -1904,7 +1991,10 @@ mod tests {
             !env2.events.lock().unwrap().is_empty()
         })
         .await;
-        assert!(asked2, "expected a host-key-request event for the unknown host");
+        assert!(
+            asked2,
+            "expected a host-key-request event for the unknown host"
+        );
         let (_, _, old2) = env2.events.lock().unwrap()[0].clone();
         assert!(
             old2.is_none(),
@@ -1967,7 +2057,8 @@ mod tests {
                 tokio::spawn(async move {
                     let mut buf = [0u8; 4096];
                     loop {
-                        match tokio::time::timeout(Duration::from_secs(30), s.read(&mut buf)).await {
+                        match tokio::time::timeout(Duration::from_secs(30), s.read(&mut buf)).await
+                        {
                             Ok(Ok(0)) | Err(_) => break,
                             Ok(Ok(n)) => {
                                 if s.write_all(&buf[..n]).await.is_err() {
@@ -2015,10 +2106,7 @@ mod tests {
             path: "/k".into(),
             passphrase: None,
         };
-        assert_eq!(
-            auth_choice(true, &key, true),
-            (AuthChoice::Explicit, false)
-        );
+        assert_eq!(auth_choice(true, &key, true), (AuthChoice::Explicit, false));
     }
 
     #[test]
@@ -2060,15 +2148,23 @@ mod tests {
             .await
             .unwrap();
         let ok = wait_until(Duration::from_secs(15), || {
-            env.sink.0.lock().unwrap().windows(7).any(|w| w == b"SSH_OK\n")
+            env.sink
+                .0
+                .lock()
+                .unwrap()
+                .windows(7)
+                .any(|w| w == b"SSH_OK\n")
         })
         .await;
         assert!(ok, "expected SSH_OK banner");
 
-        let mut tcp = tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(("127.0.0.1", bind_port)))
-            .await
-            .expect("tunnel connect timed out")
-            .unwrap();
+        let mut tcp = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::net::TcpStream::connect(("127.0.0.1", bind_port)),
+        )
+        .await
+        .expect("tunnel connect timed out")
+        .unwrap();
         tcp.write_all(b"tunnel-me").await.unwrap();
         let mut buf = [0u8; 9];
         tokio::time::timeout(Duration::from_secs(10), tcp.read_exact(&mut buf))
@@ -2110,7 +2206,12 @@ mod tests {
             .await
             .unwrap();
         let ok = wait_until(Duration::from_secs(15), || {
-            env.sink.0.lock().unwrap().windows(7).any(|w| w == b"SSH_OK\n")
+            env.sink
+                .0
+                .lock()
+                .unwrap()
+                .windows(7)
+                .any(|w| w == b"SSH_OK\n")
         })
         .await;
         assert!(ok, "expected SSH_OK banner");
@@ -2173,7 +2274,12 @@ mod tests {
             .await
             .unwrap();
         let ok = wait_until(Duration::from_secs(20), || {
-            env.sink.0.lock().unwrap().windows(7).any(|w| w == b"SSH_OK\n")
+            env.sink
+                .0
+                .lock()
+                .unwrap()
+                .windows(7)
+                .any(|w| w == b"SSH_OK\n")
         })
         .await;
         assert!(ok, "expected SSH_OK through the jump tunnel");
@@ -2211,16 +2317,24 @@ mod tests {
             .await
             .unwrap();
         let ok = wait_until(Duration::from_secs(15), || {
-            env.sink.0.lock().unwrap().windows(7).any(|w| w == b"SSH_OK\n")
+            env.sink
+                .0
+                .lock()
+                .unwrap()
+                .windows(7)
+                .any(|w| w == b"SSH_OK\n")
         })
         .await;
         assert!(ok, "expected SSH_OK banner");
 
         // Hand-rolled SOCKS5 CONNECT to 127.0.0.1:echo_port.
-        let mut tcp = tokio::time::timeout(Duration::from_secs(10), tokio::net::TcpStream::connect(("127.0.0.1", bind_port)))
-            .await
-            .expect("socks connect timed out")
-            .unwrap();
+        let mut tcp = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::net::TcpStream::connect(("127.0.0.1", bind_port)),
+        )
+        .await
+        .expect("socks connect timed out")
+        .unwrap();
         tcp.write_all(&[5, 1, 0]).await.unwrap(); // greeting: no auth
         let mut ga = [0u8; 2];
         tokio::time::timeout(Duration::from_secs(10), tcp.read_exact(&mut ga))
@@ -2229,7 +2343,9 @@ mod tests {
             .unwrap();
         assert_eq!(ga, [5, 0]);
         tcp.write_all(&[5, 1, 0, 1, 127, 0, 0, 1]).await.unwrap(); // CONNECT ipv4
-        tcp.write_all(&(echo_port as u16).to_be_bytes()).await.unwrap();
+        tcp.write_all(&(echo_port as u16).to_be_bytes())
+            .await
+            .unwrap();
         let mut rep = [0u8; 10];
         tokio::time::timeout(Duration::from_secs(10), tcp.read_exact(&mut rep))
             .await
@@ -2279,8 +2395,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
-                .unwrap();
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         let add = tokio::process::Command::new("ssh-add")
             .arg(&key_path)
@@ -2305,7 +2420,12 @@ mod tests {
             .await
             .unwrap();
         let ok = wait_until(Duration::from_secs(15), || {
-            env.sink.0.lock().unwrap().windows(7).any(|w| w == b"SSH_OK\n")
+            env.sink
+                .0
+                .lock()
+                .unwrap()
+                .windows(7)
+                .any(|w| w == b"SSH_OK\n")
         })
         .await;
         assert!(ok, "agent auth should succeed against an accept-key server");
@@ -2313,7 +2433,10 @@ mod tests {
         env.mgr.close(id);
         let _ = tokio::time::timeout(Duration::from_secs(10), rx).await;
         if let Some(pid) = pid {
-            let _ = tokio::process::Command::new("kill").arg(pid.to_string()).output().await;
+            let _ = tokio::process::Command::new("kill")
+                .arg(pid.to_string())
+                .output()
+                .await;
         }
     }
 
@@ -2366,11 +2489,17 @@ mod tests {
             p.feed(out);
             p.take_snippet().is_some()
         };
-        assert!(ready(b"motd\r\nroot@old:~# "), "old bash without bracketed paste");
+        assert!(
+            ready(b"motd\r\nroot@old:~# "),
+            "old bash without bracketed paste"
+        );
         assert!(ready(b"\x1b[32mhost\x1b[0m $ \x1b[0m"), "coloured prompt");
         assert!(!ready(b"Continue? [y/N] "), "a question is not a prompt");
         assert!(!ready(b"loading modules...\r\n"));
-        assert!(!ready(b"\x1b[?2004h$ \x1b[?2004l\r\n"), "a command is running");
+        assert!(
+            !ready(b"\x1b[?2004h$ \x1b[?2004l\r\n"),
+            "a command is running"
+        );
         assert!(!ready(b"\x1b[?1049h\x1b[?2004h$ "), "full-screen program");
     }
 
@@ -2403,6 +2532,9 @@ mod tests {
         p.set_shell(Some(ShellKind::Bash));
         assert_eq!(p.feed(PROMPT).0, PROMPT.to_vec());
         assert!(p.take_snippet().is_none());
-        assert_eq!(p.feed(b"\x1b]7;file://localhost/tmp\x07").1.as_deref(), Some("/tmp"));
+        assert_eq!(
+            p.feed(b"\x1b]7;file://localhost/tmp\x07").1.as_deref(),
+            Some("/tmp")
+        );
     }
 }

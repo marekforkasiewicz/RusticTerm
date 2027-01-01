@@ -159,7 +159,12 @@ struct BackendCtx {
     follow_cwd: bool,
 }
 
-async fn run_backend(spec: &SessionSpec, size: (u16, u16), io: BackendIo, ctx: BackendCtx) -> ExitReason {
+async fn run_backend(
+    spec: &SessionSpec,
+    size: (u16, u16),
+    io: BackendIo,
+    ctx: BackendCtx,
+) -> ExitReason {
     match spec {
         SessionSpec::Local { .. } => crate::backend::local::run(spec, size, io).await,
         SessionSpec::Ssh {
@@ -308,11 +313,7 @@ fn drop_terminal_questions(
 }
 
 impl TerminalManager {
-    pub fn new(
-        events: ManagerEvents,
-        store: Arc<Store>,
-        hostkeys: Arc<Mutex<KnownHosts>>,
-    ) -> Self {
+    pub fn new(events: ManagerEvents, store: Arc<Store>, hostkeys: Arc<Mutex<KnownHosts>>) -> Self {
         TerminalManager {
             handles: Arc::new(Mutex::new(HashMap::new())),
             events,
@@ -403,7 +404,10 @@ impl TerminalManager {
         // fast must find its own handle when it cleans up (otherwise the
         // remove misses and a stale entry stays forever), and write/close
         // callers can never observe a missing entry (I1 review fix).
-        self.handles.lock().unwrap().insert(id, Handle { input_tx, ctrl_tx });
+        self.handles
+            .lock()
+            .unwrap()
+            .insert(id, Handle { input_tx, ctrl_tx });
 
         // Relay: backend output -> sink (frontend channel in production).
         let relay_sink = sink.clone();
@@ -455,7 +459,8 @@ impl TerminalManager {
             .get(&id)
             .map(|h| h.input_tx.clone())
             .ok_or_else(|| anyhow!("no terminal {}", id))?;
-        tx.send(data.to_vec()).map_err(|e| anyhow!("send failed: {}", e))
+        tx.send(data.to_vec())
+            .map_err(|e| anyhow!("send failed: {}", e))
     }
 
     pub fn resize(&self, id: TerminalId, cols: u16, rows: u16) {
@@ -545,11 +550,12 @@ mod tests {
     async fn fast_fail_leaves_no_stale_handle() {
         let (tx, _rx) = exit_recorder();
         let tx = Mutex::new(Some(tx));
-        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> = Arc::new(move |_id, reason| {
-            if let Some(tx) = tx.lock().unwrap().take() {
-                let _ = tx.send(reason);
-            }
-        });
+        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> =
+            Arc::new(move |_id, reason| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(reason);
+                }
+            });
         let mgr = make_manager(on_exit);
         let sink = CollectSink::default();
         for _ in 0..20 {
@@ -557,7 +563,10 @@ mod tests {
                 shell: Some("/nonexistent/rusticterm-no-such-shell".into()),
                 args: vec![],
             };
-            let _id = mgr.open(spec, (24, 80), Arc::new(sink.clone())).await.unwrap();
+            let _id = mgr
+                .open(spec, (24, 80), Arc::new(sink.clone()))
+                .await
+                .unwrap();
         }
         let ok = wait_until(std::time::Duration::from_secs(5), || mgr.count() == 0).await;
         assert!(ok, "stale handles remain: count = {}", mgr.count());
@@ -573,18 +582,22 @@ mod tests {
     async fn local_close_kills_promptly() {
         let (tx, rx) = exit_recorder();
         let tx = Mutex::new(Some(tx));
-        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> = Arc::new(move |_id, reason| {
-            if let Some(tx) = tx.lock().unwrap().take() {
-                let _ = tx.send(reason);
-            }
-        });
+        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> =
+            Arc::new(move |_id, reason| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(reason);
+                }
+            });
         let mgr = make_manager(on_exit);
         let sink = CollectSink::default();
         let spec = SessionSpec::Local {
             shell: Some("/bin/sh".into()),
             args: vec!["-c".into(), "sleep 300".into()],
         };
-        let id = mgr.open(spec, (24, 80), Arc::new(sink.clone())).await.unwrap();
+        let id = mgr
+            .open(spec, (24, 80), Arc::new(sink.clone()))
+            .await
+            .unwrap();
         // Give the backend a moment to spawn the child before closing.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         mgr.close(id);
@@ -592,7 +605,10 @@ mod tests {
             .await
             .expect("close did not terminate the child within 2s")
             .expect("exit send failed");
-        assert!(matches!(reason, ExitReason::Clean(_) | ExitReason::Error(_)));
+        assert!(matches!(
+            reason,
+            ExitReason::Clean(_) | ExitReason::Error(_)
+        ));
         assert_eq!(mgr.count(), 0);
     }
 
@@ -609,13 +625,13 @@ mod tests {
             shell: Some("/bin/sh".into()),
             args: vec!["-c".into(), "printenv COLORTERM; sleep 30".into()],
         };
-        let id = mgr.open(spec, (24, 80), Arc::new(sink.clone())).await.unwrap();
-        let ok = wait_until(
-            std::time::Duration::from_secs(5),
-            || {
-                String::from_utf8_lossy(&sink.0.lock().unwrap()).contains("truecolor")
-            },
-        )
+        let id = mgr
+            .open(spec, (24, 80), Arc::new(sink.clone()))
+            .await
+            .unwrap();
+        let ok = wait_until(std::time::Duration::from_secs(5), || {
+            String::from_utf8_lossy(&sink.0.lock().unwrap()).contains("truecolor")
+        })
         .await;
         assert!(ok, "expected COLORTERM=truecolor in local shell env");
         mgr.close(id);
@@ -626,22 +642,29 @@ mod tests {
     async fn local_shell_echo() {
         let (tx, rx) = exit_recorder();
         let tx = Mutex::new(Some(tx));
-        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> = Arc::new(move |_id, reason| {
-            if let Some(tx) = tx.lock().unwrap().take() {
-                let _ = tx.send(reason);
-            }
-        });
+        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> =
+            Arc::new(move |_id, reason| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(reason);
+                }
+            });
         let mgr = make_manager(on_exit);
         let sink = CollectSink::default();
         let spec = SessionSpec::Local {
             shell: Some("/bin/sh".into()),
             args: vec!["-c".into(), "echo RUSTICTERM_HELLO; sleep 30".into()],
         };
-        let id = mgr.open(spec, (24, 80), Arc::new(sink.clone())).await.unwrap();
-        let ok = wait_until(
-            std::time::Duration::from_secs(5),
-            || sink.0.lock().unwrap().windows(16).any(|w| w == b"RUSTICTERM_HELLO"),
-        )
+        let id = mgr
+            .open(spec, (24, 80), Arc::new(sink.clone()))
+            .await
+            .unwrap();
+        let ok = wait_until(std::time::Duration::from_secs(5), || {
+            sink.0
+                .lock()
+                .unwrap()
+                .windows(16)
+                .any(|w| w == b"RUSTICTERM_HELLO")
+        })
         .await;
         assert!(ok, "expected RUSTICTERM_HELLO in output");
         mgr.close(id);
@@ -649,7 +672,10 @@ mod tests {
             .await
             .expect("exit event timed out")
             .expect("exit send failed");
-        assert!(matches!(reason, ExitReason::Clean(_) | ExitReason::Error(_)));
+        assert!(matches!(
+            reason,
+            ExitReason::Clean(_) | ExitReason::Error(_)
+        ));
         assert_eq!(mgr.count(), 0);
     }
 
@@ -658,24 +684,27 @@ mod tests {
     async fn resize_while_running() {
         let (tx, _rx) = exit_recorder();
         let tx = Mutex::new(Some(tx));
-        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> = Arc::new(move |_id, reason| {
-            if let Some(tx) = tx.lock().unwrap().take() {
-                let _ = tx.send(reason);
-            }
-        });
+        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> =
+            Arc::new(move |_id, reason| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(reason);
+                }
+            });
         let mgr = make_manager(on_exit);
         let sink = CollectSink::default();
         let spec = SessionSpec::Local {
             shell: Some("/bin/sh".into()),
             args: vec!["-c".into(), "sleep 30".into()],
         };
-        let id = mgr.open(spec, (24, 80), Arc::new(sink.clone())).await.unwrap();
+        let id = mgr
+            .open(spec, (24, 80), Arc::new(sink.clone()))
+            .await
+            .unwrap();
         mgr.resize(id, 100, 30);
         mgr.write(id, b"echo RESIZED\n").unwrap();
-        let ok = wait_until(
-            std::time::Duration::from_secs(5),
-            || sink.0.lock().unwrap().windows(7).any(|w| w == b"RESIZED"),
-        )
+        let ok = wait_until(std::time::Duration::from_secs(5), || {
+            sink.0.lock().unwrap().windows(7).any(|w| w == b"RESIZED")
+        })
         .await;
         assert!(ok, "expected RESIZED in output after resize");
         mgr.close(id);
@@ -686,11 +715,12 @@ mod tests {
     async fn flood_output_completes() {
         let (tx, rx) = exit_recorder();
         let tx = Mutex::new(Some(tx));
-        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> = Arc::new(move |_id, reason| {
-            if let Some(tx) = tx.lock().unwrap().take() {
-                let _ = tx.send(reason);
-            }
-        });
+        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> =
+            Arc::new(move |_id, reason| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(reason);
+                }
+            });
         let mgr = make_manager(on_exit);
         let sink = ByteSink::default();
         let script = "for i in $(seq 1 2000); do echo line$i; done; sleep 1".to_string();
@@ -698,7 +728,10 @@ mod tests {
             shell: Some("/bin/sh".into()),
             args: vec!["-c".into(), script],
         };
-        let id = mgr.open(spec, (24, 80), Arc::new(sink.clone())).await.unwrap();
+        let id = mgr
+            .open(spec, (24, 80), Arc::new(sink.clone()))
+            .await
+            .unwrap();
         let exited = tokio::time::timeout(std::time::Duration::from_secs(20), rx)
             .await
             .expect("flood did not finish in time");
@@ -720,11 +753,12 @@ mod tests {
 
         let (tx, rx) = exit_recorder();
         let tx = Mutex::new(Some(tx));
-        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> = Arc::new(move |_id, reason| {
-            if let Some(t) = tx.lock().unwrap().take() {
-                let _ = t.send(reason);
-            }
-        });
+        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> =
+            Arc::new(move |_id, reason| {
+                if let Some(t) = tx.lock().unwrap().take() {
+                    let _ = t.send(reason);
+                }
+            });
         let mgr = make_manager(on_exit);
         let sink = CollectSink::default();
 
@@ -767,12 +801,14 @@ mod tests {
             host: "127.0.0.1".into(),
             port,
         };
-        let id = mgr.open(spec, (24, 80), Arc::new(sink.clone())).await.unwrap();
+        let id = mgr
+            .open(spec, (24, 80), Arc::new(sink.clone()))
+            .await
+            .unwrap();
         mgr.write(id, b"ping\r\n").unwrap();
-        let ok = wait_until(
-            std::time::Duration::from_secs(5),
-            || sink.0.lock().unwrap().windows(9).any(|w| w == b"ECHO:ping"),
-        )
+        let ok = wait_until(std::time::Duration::from_secs(5), || {
+            sink.0.lock().unwrap().windows(9).any(|w| w == b"ECHO:ping")
+        })
         .await;
         assert!(ok, "expected ECHO:ping in output");
         mgr.close(id);
@@ -792,11 +828,12 @@ mod tests {
 
         let (tx, rx) = exit_recorder();
         let tx = Mutex::new(Some(tx));
-        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> = Arc::new(move |_id, reason| {
-            if let Some(t) = tx.lock().unwrap().take() {
-                let _ = t.send(reason);
-            }
-        });
+        let on_exit: Arc<dyn Fn(TerminalId, ExitReason) + Send + Sync> =
+            Arc::new(move |_id, reason| {
+                if let Some(t) = tx.lock().unwrap().take() {
+                    let _ = t.send(reason);
+                }
+            });
         let mgr = make_manager(on_exit);
         let sink = CollectSink::default();
 
@@ -814,14 +851,16 @@ mod tests {
             parity: crate::sessions::Parity::None,
             stop_bits: 1,
         };
-        let id = mgr.open(spec, (24, 80), Arc::new(sink.clone())).await.unwrap();
+        let id = mgr
+            .open(spec, (24, 80), Arc::new(sink.clone()))
+            .await
+            .unwrap();
 
         // Device -> terminal direction.
         master.write_all(b"dev-hello").unwrap();
-        let ok1 = wait_until(
-            std::time::Duration::from_secs(5),
-            || sink.0.lock().unwrap().windows(9).any(|w| w == b"dev-hello"),
-        )
+        let ok1 = wait_until(std::time::Duration::from_secs(5), || {
+            sink.0.lock().unwrap().windows(9).any(|w| w == b"dev-hello")
+        })
         .await;
         assert!(ok1, "expected dev-hello in output");
 
@@ -889,7 +928,9 @@ mod tests {
 
         // The backend asks; the question is parked and forwarded to the UI.
         let waiting = tokio::spawn(async move {
-            resolver.confirm("example.test:22", "SHA256:NEWWWWW", "ssh-ed25519").await
+            resolver
+                .confirm("example.test:22", "SHA256:NEWWWWW", "ssh-ed25519")
+                .await
         });
         let asked = wait_until(std::time::Duration::from_secs(5), || {
             !captured.lock().unwrap().is_empty()

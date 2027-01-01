@@ -65,9 +65,13 @@ pub fn build_export(settings: &Settings, sessions: &[Session], include_secrets: 
 /// Parse and validate an imported config file. Rejects garbage and
 /// version > 1; an empty sessions list is valid.
 pub fn parse_import(text: &str) -> Result<ExportDoc, String> {
-    let doc: ExportDoc = serde_json::from_str(text).map_err(|e| format!("invalid config file: {e}"))?;
+    let doc: ExportDoc =
+        serde_json::from_str(text).map_err(|e| format!("invalid config file: {e}"))?;
     if doc.version > 1 {
-        return Err(format!("unsupported config version {} (expected 1)", doc.version));
+        return Err(format!(
+            "unsupported config version {} (expected 1)",
+            doc.version
+        ));
     }
     Ok(doc)
 }
@@ -97,7 +101,9 @@ pub fn is_duplicate(a: &Session, b: &Session) -> bool {
     }
     match (&a.spec, &b.spec) {
         (
-            SessionSpec::Ssh { host, port, user, .. },
+            SessionSpec::Ssh {
+                host, port, user, ..
+            },
             SessionSpec::Ssh {
                 host: h2,
                 port: p2,
@@ -108,9 +114,7 @@ pub fn is_duplicate(a: &Session, b: &Session) -> bool {
         (SessionSpec::Serial { device, .. }, SessionSpec::Serial { device: d2, .. }) => {
             device == d2
         }
-        _ => {
-            std::mem::discriminant(&a.spec) == std::mem::discriminant(&b.spec) && a.name == b.name
-        }
+        _ => std::mem::discriminant(&a.spec) == std::mem::discriminant(&b.spec) && a.name == b.name,
     }
 }
 
@@ -200,7 +204,11 @@ mod tests {
         let ssh_s = ssh("box1", 22, "fork", SshAuth::Password("pw1".into()));
         let rdp_s = rdp_with_password("win1");
         let loc_s = local("shell");
-        let doc = build_export(&settings, &[ssh_s.clone(), rdp_s.clone(), loc_s.clone()], false);
+        let doc = build_export(
+            &settings,
+            &[ssh_s.clone(), rdp_s.clone(), loc_s.clone()],
+            false,
+        );
         match &doc.sessions[0].spec {
             SessionSpec::Ssh { auth, .. } => {
                 assert_eq!(*auth, SshAuth::Interactive, "ssh password stripped")

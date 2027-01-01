@@ -19,8 +19,8 @@ use backend::{ChunkSink, ExitReason, TermChunk};
 use import::{dedupe, parse_sources, tabby_config_path, ImportCandidate};
 use known_hosts::KnownHosts;
 use manager::{AuthPromptRequest, HostKeyRequest, ManagerEvents, TerminalManager};
-use sessions::{Session, SessionSpec, SerialPortInfo, Settings, Store};
 use scrollback::ScrollbackStore;
+use sessions::{SerialPortInfo, Session, SessionSpec, Settings, Store};
 use sftp::{Entry, RemoteStat, SftpPool, SftpProgress};
 
 pub struct AppState {
@@ -171,7 +171,10 @@ fn reorder_sessions(state: State<'_, AppState>, ids: Vec<String>) -> Result<(), 
     for id in &ids {
         parsed.push(Uuid::parse_str(id).map_err(|e| format!("bad session id {}: {}", id, e))?);
     }
-    state.store.reorder_sessions(parsed).map_err(|e| e.to_string())
+    state
+        .store
+        .reorder_sessions(parsed)
+        .map_err(|e| e.to_string())
 }
 
 /// T4 (0.2.0): scan the Tabby config and the OpenSSH client config, returning
@@ -197,7 +200,9 @@ fn import_apply(state: State<'_, AppState>, items: Vec<ImportCandidate>) -> usiz
         if item.duplicate {
             continue;
         }
-        state.store.upsert_session(Session::new(&item.name, item.spec));
+        state
+            .store
+            .upsert_session(Session::new(&item.name, item.spec));
         saved += 1;
     }
     saved
@@ -215,7 +220,8 @@ fn config_export(state: State<'_, AppState>, include_secrets: bool) -> Result<St
             crate::vault::fill_from_keyring(&mut s.spec, &s.id.to_string());
         }
     }
-    let doc = crate::configio::build_export(&state.store.get_settings(), &sessions, include_secrets);
+    let doc =
+        crate::configio::build_export(&state.store.get_settings(), &sessions, include_secrets);
     serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
 }
 
@@ -227,7 +233,10 @@ fn config_import_preview(
     text: String,
 ) -> Result<crate::configio::ImportPreview, String> {
     let doc = crate::configio::parse_import(&text)?;
-    Ok(crate::configio::dedupe_import(doc, &state.store.list_sessions()))
+    Ok(crate::configio::dedupe_import(
+        doc,
+        &state.store.list_sessions(),
+    ))
 }
 
 /// T3 (0.3.0): apply accepted import rows. Backs sessions.json up FIRST
@@ -244,8 +253,12 @@ fn config_import_apply(
     let mut skipped = 0;
     if !items.is_empty() {
         state.store.backup_sessions_now();
-        let existing_ids: std::collections::HashSet<Uuid> =
-            state.store.list_sessions().into_iter().map(|s| s.id).collect();
+        let existing_ids: std::collections::HashSet<Uuid> = state
+            .store
+            .list_sessions()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
         for s in items {
             if existing_ids.contains(&s.id) {
                 skipped += 1;
@@ -290,8 +303,18 @@ fn load_workspace(state: State<'_, AppState>) -> String {
 /// User answered a host-key prompt. Forwards the decision to the manager,
 /// which resolves the parked question (and persists the key on accept).
 #[tauri::command]
-fn verify_host(state: State<'_, AppState>, host: String, fingerprint: String, accept: bool) -> bool {
-    tracing::info!("host-key decision for {} {} accept={}", host, fingerprint, accept);
+fn verify_host(
+    state: State<'_, AppState>,
+    host: String,
+    fingerprint: String,
+    accept: bool,
+) -> bool {
+    tracing::info!(
+        "host-key decision for {} {} accept={}",
+        host,
+        fingerprint,
+        accept
+    );
     state.manager.resolve_host_key(&fingerprint, accept);
     accept
 }
@@ -299,7 +322,11 @@ fn verify_host(state: State<'_, AppState>, host: String, fingerprint: String, ac
 /// User answered a keyboard-interactive challenge. Forwards the answers to
 /// the manager, which resolves the parked question for that terminal.
 #[tauri::command]
-fn resolve_auth_prompt(state: State<'_, AppState>, id: String, answers: Vec<String>) -> Result<(), String> {
+fn resolve_auth_prompt(
+    state: State<'_, AppState>,
+    id: String,
+    answers: Vec<String>,
+) -> Result<(), String> {
     let id = parse_id(&id)?;
     state.manager.resolve_auth_prompt(id, answers);
     Ok(())
@@ -360,7 +387,14 @@ async fn sftp_download(
     };
     let res = state
         .sftp
-        .download(id, &remote, &dir.to_string_lossy(), &token, Some(cancel), Some(&mut report))
+        .download(
+            id,
+            &remote,
+            &dir.to_string_lossy(),
+            &token,
+            Some(cancel),
+            Some(&mut report),
+        )
         .await;
     state.sftp.end_cancel(&token);
     res.map_err(|e| e.to_string())?;
@@ -406,7 +440,15 @@ async fn sftp_upload_data(
     };
     let res = state
         .sftp
-        .upload_data(id, &remote_dir, &name, &data, &token, Some(cancel), Some(&mut report))
+        .upload_data(
+            id,
+            &remote_dir,
+            &name,
+            &data,
+            &token,
+            Some(cancel),
+            Some(&mut report),
+        )
         .await;
     state.sftp.end_cancel(&token);
     res.map_err(|e| e.to_string())
@@ -435,11 +477,7 @@ async fn sftp_close(state: State<'_, AppState>, id: String) -> Result<(), String
 #[tauri::command]
 async fn sftp_mkdir(state: State<'_, AppState>, id: String, path: String) -> Result<(), String> {
     let id = parse_sftp_id(&id)?;
-    state
-        .sftp
-        .mkdir(id, &path)
-        .await
-        .map_err(|e| e.to_string())
+    state.sftp.mkdir(id, &path).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -477,11 +515,7 @@ async fn sftp_stat(
     path: String,
 ) -> Result<RemoteStat, String> {
     let id = parse_sftp_id(&id)?;
-    state
-        .sftp
-        .stat(id, &path)
-        .await
-        .map_err(|e| e.to_string())
+    state.sftp.stat(id, &path).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -594,8 +628,7 @@ async fn clip_read() -> Result<String, String> {
         with_clipboard(|cb| cb.get_text().map_err(|e| format!("clipboard read: {e}")))
     })
     .await
-    .map_err(|e| e.to_string())?
-    ?;
+    .map_err(|e| e.to_string())??;
     tracing::info!(target: "rusticterm_lib", "clip_read: got {} chars", text.len());
     Ok(text)
 }
@@ -604,7 +637,10 @@ async fn clip_read() -> Result<String, String> {
 async fn clip_write(text: String) -> Result<(), String> {
     tracing::info!(target: "rusticterm_lib", "clip_write: setting {} chars", text.len());
     tauri::async_runtime::spawn_blocking(move || {
-        with_clipboard(|cb| cb.set_text(text).map_err(|e| format!("clipboard write: {e}")))
+        with_clipboard(|cb| {
+            cb.set_text(text)
+                .map_err(|e| format!("clipboard write: {e}"))
+        })
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -771,11 +807,8 @@ mod tests {
     /// Red before T5: the key is absent from tauri.conf.json.
     #[test]
     fn drag_drop_disabled_in_window_config() {
-        let raw = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tauri.conf.json"
-        ))
-        .expect("tauri.conf.json readable");
+        let raw = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tauri.conf.json"))
+            .expect("tauri.conf.json readable");
         let conf: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
         let wins = conf["app"]["windows"]
             .as_array()
@@ -889,7 +922,11 @@ mod tests {
             "expected to check at least 15 frontend imports, found {}",
             checked_imports
         );
-        assert!(broken.is_empty(), "broken relative imports:\n{}", broken.join("\n"));
+        assert!(
+            broken.is_empty(),
+            "broken relative imports:\n{}",
+            broken.join("\n")
+        );
     }
 
     /// Extract every relative import specifier ('./x' or '../x') from static
@@ -898,10 +935,7 @@ mod tests {
     /// out of scope.
     fn relative_specifiers(src: &str) -> Vec<String> {
         let mut out = Vec::new();
-        for (kw, _rest) in [
-            ("from", true),
-            ("import", false),
-        ] {
+        for (kw, _rest) in [("from", true), ("import", false)] {
             let bytes = src.as_bytes();
             let klen = kw.len();
             let mut i = 0usize;

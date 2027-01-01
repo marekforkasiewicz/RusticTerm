@@ -35,7 +35,10 @@ pub enum PeerMode {
 }
 
 fn supported(opt: u8) -> bool {
-    matches!(opt, OPT_ECHO | OPT_SGA | OPT_TTYPE | OPT_NAWS | OPT_TSPEED | OPT_LFLOW)
+    matches!(
+        opt,
+        OPT_ECHO | OPT_SGA | OPT_TTYPE | OPT_NAWS | OPT_TSPEED | OPT_LFLOW
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,11 +191,12 @@ pub async fn run(spec: &SessionSpec, io: BackendIo) -> ExitReason {
     };
 
     let addr = format!("{host}:{port}");
-    let stream = match tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(&addr)).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => return ExitReason::Error(format!("telnet connect {addr}: {e}")),
-        Err(_) => return ExitReason::Error(format!("telnet connect {addr}: timed out")),
-    };
+    let stream =
+        match tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(&addr)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => return ExitReason::Error(format!("telnet connect {addr}: {e}")),
+            Err(_) => return ExitReason::Error(format!("telnet connect {addr}: timed out")),
+        };
 
     let mut state = TelnetState::new();
     let (mut reader, mut writer) = stream.into_split();
@@ -303,7 +307,10 @@ mod tests {
     fn subnegotiation_is_swallowed() {
         let mut st = TelnetState::new();
         // IAC SB TTYPE SEND IAC SE
-        let out = feed(&mut st, &[IAC, SB, OPT_TTYPE, b'S', b'E', b'N', b'D', IAC, SE]);
+        let out = feed(
+            &mut st,
+            &[IAC, SB, OPT_TTYPE, b'S', b'E', b'N', b'D', IAC, SE],
+        );
         assert!(out.is_empty());
         assert!(st.replies.is_empty());
         assert_eq!(st.naws, None);
@@ -315,11 +322,7 @@ mod tests {
         // IAC SB NAWS <80x24><0x0> IAC SE
         let out = feed(
             &mut st,
-            &[
-                IAC, SB, OPT_NAWS,
-                0, 80, 0, 24, 0, 0, 0, 0,
-                IAC, SE,
-            ],
+            &[IAC, SB, OPT_NAWS, 0, 80, 0, 24, 0, 0, 0, 0, IAC, SE],
         );
         assert!(out.is_empty());
         assert_eq!(st.naws, Some((80, 24, 0, 0)));

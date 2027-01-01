@@ -488,7 +488,9 @@ mod tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].name, "prod");
         match &list[0].spec {
-            SessionSpec::Ssh { host, port, user, .. } => {
+            SessionSpec::Ssh {
+                host, port, user, ..
+            } => {
                 assert_eq!(host, "example.com");
                 assert_eq!(*port, 22);
                 assert_eq!(user, "u");
@@ -502,7 +504,10 @@ mod tests {
     #[test]
     fn upsert_assigns_id_when_missing() {
         let (_d, store) = tmp_store();
-        let spec = SessionSpec::Local { shell: None, args: vec![] };
+        let spec = SessionSpec::Local {
+            shell: None,
+            args: vec![],
+        };
         // M1 regression: a session with a nil id must get a fresh one, and
         // two id-less saves must not collide.
         let mut s = Session::new("a", spec.clone());
@@ -530,7 +535,10 @@ mod tests {
     #[test]
     fn touch_updates_last_used() {
         let (dir, store) = tmp_store();
-        let spec = SessionSpec::Local { shell: None, args: vec![] };
+        let spec = SessionSpec::Local {
+            shell: None,
+            args: vec![],
+        };
         let s = store.upsert_session(Session::new("loc", spec));
         store.touch_session(s.id);
         // reload from disk
@@ -591,13 +599,25 @@ mod tests {
     #[test]
     fn backup_sessions_once_keeps_first_backup() {
         let (dir, store) = tmp_store();
-        store.upsert_session(Session::new("a", SessionSpec::Local { shell: None, args: vec![] }));
+        store.upsert_session(Session::new(
+            "a",
+            SessionSpec::Local {
+                shell: None,
+                args: vec![],
+            },
+        ));
         assert!(store.backup_sessions_once());
         let bak1 = std::fs::read_to_string(dir.path().join("sessions.json.bak")).unwrap();
         assert!(bak1.contains("\"a\""));
 
         // Mutate, then back up again: the first backup must survive.
-        store.upsert_session(Session::new("b", SessionSpec::Local { shell: None, args: vec![] }));
+        store.upsert_session(Session::new(
+            "b",
+            SessionSpec::Local {
+                shell: None,
+                args: vec![],
+            },
+        ));
         assert!(!store.backup_sessions_once());
         let bak2 = std::fs::read_to_string(dir.path().join("sessions.json.bak")).unwrap();
         assert_eq!(bak1, bak2);
@@ -689,9 +709,25 @@ mod tests {
     #[test]
     fn replace_sessions_rewrites_list() {
         let (dir, store) = tmp_store();
-        store.upsert_session(Session::new("a", SessionSpec::Local { shell: None, args: vec![] }));
-        store.upsert_session(Session::new("b", SessionSpec::Local { shell: None, args: vec![] }));
-        let only_a = store.list_sessions().into_iter().filter(|s| s.name == "a").collect::<Vec<_>>();
+        store.upsert_session(Session::new(
+            "a",
+            SessionSpec::Local {
+                shell: None,
+                args: vec![],
+            },
+        ));
+        store.upsert_session(Session::new(
+            "b",
+            SessionSpec::Local {
+                shell: None,
+                args: vec![],
+            },
+        ));
+        let only_a = store
+            .list_sessions()
+            .into_iter()
+            .filter(|s| s.name == "a")
+            .collect::<Vec<_>>();
         store.replace_sessions(&only_a);
         let list = store.list_sessions();
         assert_eq!(list.len(), 1);
@@ -707,7 +743,13 @@ mod tests {
     fn reorder_sessions_preserves_payloads_and_rejects_bad_ids() {
         let (_d, store) = tmp_store();
         let mk = |name: &str| {
-            store.upsert_session(Session::new(name, SessionSpec::Local { shell: None, args: vec![] }))
+            store.upsert_session(Session::new(
+                name,
+                SessionSpec::Local {
+                    shell: None,
+                    args: vec![],
+                },
+            ))
         };
         let a = mk("alpha");
         let b = mk("beta");
@@ -734,7 +776,9 @@ mod tests {
         }
 
         // unknown id
-        assert!(store.reorder_sessions(vec![Uuid::new_v4(), a.id, b.id]).is_err());
+        assert!(store
+            .reorder_sessions(vec![Uuid::new_v4(), a.id, b.id])
+            .is_err());
         // missing id
         assert!(store.reorder_sessions(vec![a.id, b.id]).is_err());
         // duplicate id
@@ -758,7 +802,10 @@ mod tests {
         s.collapsed_groups.insert("ssh".into(), true);
         store.set_settings(&s);
         let store2 = Store::open(dir.path().to_path_buf());
-        assert_eq!(store2.get_settings().collapsed_groups.get("ssh"), Some(&true));
+        assert_eq!(
+            store2.get_settings().collapsed_groups.get("ssh"),
+            Some(&true)
+        );
     }
 
     /// T6 (0.2.0): a pre-0.2.0 ssh session (no jump/forwards/agent keys)

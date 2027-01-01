@@ -20,12 +20,10 @@ pub async fn run(spec: &SessionSpec, initial_size: (u16, u16), mut io: BackendIo
     let (shell, args) = match spec {
         SessionSpec::Local { shell, args } => (shell.clone(), args.clone()),
         other => {
-            let _ = io
-                .output_tx
-                .send(TermChunk::Status {
-                    text: format!("local backend got {:?}", std::mem::discriminant(other)),
-                    fatal: true,
-                });
+            let _ = io.output_tx.send(TermChunk::Status {
+                text: format!("local backend got {:?}", std::mem::discriminant(other)),
+                fatal: true,
+            });
             return ExitReason::Error("local backend: unexpected spec".into());
         }
     };

@@ -69,13 +69,19 @@ mod tests {
         fs::write(old.join("sessions.json.bak"), "secret").unwrap();
 
         assert_eq!(migrate_config_dir(&new), 2);
-        assert_eq!(fs::read_to_string(new.join("sessions.json")).unwrap(), "old");
+        assert_eq!(
+            fs::read_to_string(new.join("sessions.json")).unwrap(),
+            "old"
+        );
         assert!(old.join("sessions.json").exists());
         assert!(!new.join("sessions.json.bak").exists());
 
         fs::write(new.join("sessions.json"), "new").unwrap();
         assert_eq!(migrate_config_dir(&new), 0);
-        assert_eq!(fs::read_to_string(new.join("sessions.json")).unwrap(), "new");
+        assert_eq!(
+            fs::read_to_string(new.join("sessions.json")).unwrap(),
+            "new"
+        );
     }
 
     #[test]
@@ -96,7 +102,10 @@ mod tests {
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("sessions.json"), "x").unwrap();
         migrate_config_dir(&new);
-        let mode = fs::metadata(new.join("sessions.json")).unwrap().permissions().mode();
+        let mode = fs::metadata(new.join("sessions.json"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o777, 0o600);
     }
 }

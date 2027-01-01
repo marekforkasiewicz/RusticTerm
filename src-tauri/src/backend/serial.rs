@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::backend::{BackendIo, Ctrl, ExitReason, TermChunk};
-use crate::sessions::{Parity, SessionSpec, SerialPortInfo};
+use crate::sessions::{Parity, SerialPortInfo, SessionSpec};
 
 /// Map our session parity enum to the serialport crate's. Our enum is
 /// exhaustive (none/even/odd), so this is infallible.

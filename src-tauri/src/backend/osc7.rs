@@ -392,19 +392,32 @@ mod tests {
     #[test]
     fn probe_answer_detects_shells() {
         let p = |b: &[u8]| parse_probe_answer(b);
-        assert_eq!(p(b"RUSTICTERM_PROBE:5.2.15(1)-release||\n"), Some(ShellKind::Bash));
+        assert_eq!(
+            p(b"RUSTICTERM_PROBE:5.2.15(1)-release||\n"),
+            Some(ShellKind::Bash)
+        );
         assert_eq!(p(b"RUSTICTERM_PROBE:|5.9|\n"), Some(ShellKind::Zsh));
         assert_eq!(p(b"RUSTICTERM_PROBE:||3.7.1\r\n"), Some(ShellKind::Fish));
         // rc-file noise around the answer
-        assert_eq!(p(b"hello\nxRUSTICTERM_PROBE:5.2||\nbye"), Some(ShellKind::Bash));
+        assert_eq!(
+            p(b"hello\nxRUSTICTERM_PROBE:5.2||\nbye"),
+            Some(ShellKind::Bash)
+        );
     }
 
     #[test]
     fn probe_answer_rejects_everything_else() {
         assert_eq!(parse_probe_answer(b""), None);
-        assert_eq!(parse_probe_answer(b"RUSTICTERM_PROBE:||\n"), None, "plain sh");
+        assert_eq!(
+            parse_probe_answer(b"RUSTICTERM_PROBE:||\n"),
+            None,
+            "plain sh"
+        );
         // RouterOS / an echoing server: the literal placeholders are no version.
-        assert_eq!(parse_probe_answer(b"bad command name printf (line 1 column 1)\n"), None);
+        assert_eq!(
+            parse_probe_answer(b"bad command name printf (line 1 column 1)\n"),
+            None
+        );
         assert_eq!(parse_probe_answer(probe_line().as_bytes()), None);
     }
 
@@ -417,8 +430,15 @@ mod tests {
             ("zsh", zsh_snippet(), "precmd_functions+="),
             ("fish", fish_snippet(), "fish_prompt"),
         ] {
-            assert!(s.starts_with(' '), "{name}: leading space keeps it out of history");
-            assert_eq!(s.matches(['\r', '\n']).count(), 1, "{name}: exactly one line");
+            assert!(
+                s.starts_with(' '),
+                "{name}: leading space keeps it out of history"
+            );
+            assert_eq!(
+                s.matches(['\r', '\n']).count(),
+                1,
+                "{name}: exactly one line"
+            );
             assert!(s.ends_with('\r'), "{name}: Enter");
             assert!(s.contains("]7;file://localhost"), "{name}: emits OSC 7");
             assert!(s.contains(hook), "{name}: hook token");

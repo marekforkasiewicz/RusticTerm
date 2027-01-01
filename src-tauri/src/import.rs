@@ -100,7 +100,10 @@ fn split_kv(line: &str) -> Option<(String, String)> {
 }
 
 fn kv_get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    kv.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    kv.iter()
+        .rev()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
 }
 
 /// Turn one flat Tabby profile kv list into a candidate (None when not ssh or
@@ -293,7 +296,9 @@ pub fn parse_ssh_config_text(text: &str) -> Vec<ImportCandidate> {
 
 fn ssh_key(spec: &SessionSpec) -> Option<(String, u16, String)> {
     match spec {
-        SessionSpec::Ssh { host, port, user, .. } => Some((host.clone(), *port, user.clone())),
+        SessionSpec::Ssh {
+            host, port, user, ..
+        } => Some((host.clone(), *port, user.clone())),
         _ => None,
     }
 }

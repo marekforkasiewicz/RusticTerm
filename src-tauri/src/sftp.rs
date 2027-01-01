@@ -5,12 +5,12 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use russh_sftp::client::SftpSession;
 use russh_sftp::client::error::Error as SftpClientError;
+use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, StatusCode};
 use serde::Serialize;
 use uuid::Uuid;
@@ -202,7 +202,11 @@ impl SftpPool {
         self.cancels.lock().unwrap().remove(token);
     }
     /// Open a fresh SSH+SFTP connection for an ssh spec; returns the pool id.
-    pub async fn connect(&self, spec: &SessionSpec, hostkey: HostKeyResolver) -> anyhow::Result<Uuid> {
+    pub async fn connect(
+        &self,
+        spec: &SessionSpec,
+        hostkey: HostKeyResolver,
+    ) -> anyhow::Result<Uuid> {
         let (host, port, user, auth) = match spec {
             SessionSpec::Ssh {
                 host,
@@ -227,7 +231,10 @@ impl SftpPool {
         let id = Uuid::new_v4();
         self.conns.lock().unwrap().insert(
             id,
-            Arc::new(tokio::sync::Mutex::new(SftpConn { _handle: handle, sftp })),
+            Arc::new(tokio::sync::Mutex::new(SftpConn {
+                _handle: handle,
+                sftp,
+            })),
         );
         Ok(id)
     }
@@ -506,7 +513,8 @@ impl SftpPool {
     ) -> anyhow::Result<()> {
         let name = remote_file_name(name);
         let remote = join_remote(remote_dir, &name);
-        self.write_remote(id, &remote, data, token, cancel, prog).await
+        self.write_remote(id, &remote, data, token, cancel, prog)
+            .await
     }
 
     /// Close and forget the connection for `id`; unknown ids are a no-op.
@@ -553,8 +561,8 @@ impl SftpPool {
             let Some(&(off, len)) = plan.get(idx) else {
                 break 'transfer false;
             };
-            if let Err(e) = tokio::io::AsyncWriteExt::write_all(&mut file, &data[off..off + len])
-                .await
+            if let Err(e) =
+                tokio::io::AsyncWriteExt::write_all(&mut file, &data[off..off + len]).await
             {
                 emit_progress(&mut prog, token, &name, "upload", done, total, "error");
                 return Err(e.into());
@@ -608,7 +616,13 @@ mod tests {
         assert_eq!(d.mode, None);
 
         // Pre-epoch timestamps map to negative seconds.
-        let neg = entry_from("old", false, 1, Some(UNIX_EPOCH - Duration::from_secs(5)), None);
+        let neg = entry_from(
+            "old",
+            false,
+            1,
+            Some(UNIX_EPOCH - Duration::from_secs(5)),
+            None,
+        );
         assert_eq!(neg.mtime, Some(-5));
     }
 
@@ -646,7 +660,7 @@ mod tests {
     use russh::{Channel, ChannelId};
     use russh_sftp::protocol::{
         Attrs, Data, File, FileAttributes, FileMode, Handle as SftpFileHandle, Name, OpenFlags,
-        Status, StatusCode, SftpHandle, SftpString,
+        SftpHandle, SftpString, Status, StatusCode,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -814,11 +828,7 @@ mod tests {
             })
         }
 
-        async fn close(
-            &mut self,
-            id: u32,
-            _handle: SftpHandle,
-        ) -> Result<Status, Self::Error> {
+        async fn close(&mut self, id: u32, _handle: SftpHandle) -> Result<Status, Self::Error> {
             Ok(test_status(id))
         }
 
@@ -865,11 +875,7 @@ mod tests {
             Ok(test_status(id))
         }
 
-        async fn fstat(
-            &mut self,
-            id: u32,
-            handle: SftpHandle,
-        ) -> Result<Attrs, Self::Error> {
+        async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, Self::Error> {
             let name = decode_test_handle(&handle);
             let fs = self.fs.lock().unwrap();
             let node = resolve(&fs, &name).ok_or(StatusCode::NoSuchFile)?;
@@ -879,11 +885,7 @@ mod tests {
             })
         }
 
-        async fn stat(
-            &mut self,
-            id: u32,
-            path: SftpString,
-        ) -> Result<Attrs, Self::Error> {
+        async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
             let fs = self.fs.lock().unwrap();
             // STAT follows symlinks (OpenSSH semantics): a dangling link is
             // NoSuchFile, exactly like a missing path.
@@ -922,11 +924,7 @@ mod tests {
             })
         }
 
-        async fn readdir(
-            &mut self,
-            id: u32,
-            handle: SftpHandle,
-        ) -> Result<Name, Self::Error> {
+        async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {
             let key = handle.as_bytes().to_vec();
             let mut listed = self.listed.lock().unwrap();
             if listed.contains(&key) {
@@ -1123,15 +1121,17 @@ mod tests {
 
     #[tokio::test]
     async fn sftp_download_progress_totals() {
-        let fs: Arc<std::sync::Mutex<TNode>> =
-            Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
         {
             let content: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
             seed_file(&fs, "big.bin", &content);
         }
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
-        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
 
         let dir = tempfile::TempDir::new().unwrap();
         let events: Arc<std::sync::Mutex<Vec<SftpProgress>>> =
@@ -1179,12 +1179,14 @@ mod tests {
 
     #[tokio::test]
     async fn sftp_download_cancel_midway() {
-        let fs: Arc<std::sync::Mutex<TNode>> =
-            Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
         seed_file(&fs, "huge.bin", &vec![7u8; 4 * 1024 * 1024]); // 4 MiB — plenty of chunks
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
-        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
 
         let dir = tempfile::TempDir::new().unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1221,11 +1223,13 @@ mod tests {
 
     #[tokio::test]
     async fn sftp_upload_data_progress_and_cancel() {
-        let fs: Arc<std::sync::Mutex<TNode>> =
-            Arc::new(std::sync::Mutex::new(TNode::new_dir()));
+        let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
-        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
         let data: Vec<u8> = (0..200_000u32).map(|i| (i % 253) as u8).collect();
 
         // Happy path: progress totals + bytes actually land on the "server".
@@ -1250,7 +1254,10 @@ mod tests {
         assert_eq!(landed, data);
 
         // Cancel path: fresh connection, cancel after the first event.
-        let id2 = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id2 = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel2 = Arc::clone(&cancel);
         let events2: Arc<std::sync::Mutex<Vec<SftpProgress>>> =
@@ -1262,9 +1269,17 @@ mod tests {
                 cancel2.store(true, Ordering::Relaxed);
             }
         };
-        pool.upload_data(id2, ".", "up2.bin", &data, "tok-up2", Some(Arc::clone(&cancel)), Some(&mut cb2))
-            .await
-            .unwrap();
+        pool.upload_data(
+            id2,
+            ".",
+            "up2.bin",
+            &data,
+            "tok-up2",
+            Some(Arc::clone(&cancel)),
+            Some(&mut cb2),
+        )
+        .await
+        .unwrap();
         pool.close(id2).await;
 
         let evs2 = events2.lock().unwrap();
@@ -1384,7 +1399,8 @@ mod tests {
         let mut root = fs.lock().unwrap();
         let (parent, leaf) = split_path(path);
         let node = resolve_mut(&mut root, parent).expect("seed: parent must exist");
-        node.children.insert(leaf.to_string(), TNode::new_file(data.to_vec()));
+        node.children
+            .insert(leaf.to_string(), TNode::new_file(data.to_vec()));
     }
 
     fn seed_dir(fs: &Arc<std::sync::Mutex<TNode>>, path: &str) {
@@ -1398,7 +1414,8 @@ mod tests {
         let mut root = fs.lock().unwrap();
         let (parent, leaf) = split_path(path);
         let node = resolve_mut(&mut root, parent).expect("seed: parent must exist");
-        node.children.insert(leaf.to_string(), TNode::new_symlink(target));
+        node.children
+            .insert(leaf.to_string(), TNode::new_symlink(target));
     }
 
     /// Mark an existing node undeletable — EACCES/EPERM stand-in for the
@@ -1473,8 +1490,14 @@ mod tests {
         )
         .await
         .expect("test server reachable");
-        let channel = handle.channel_open_session().await.expect("session channel");
-        channel.request_subsystem(true, "sftp").await.expect("sftp subsystem");
+        let channel = handle
+            .channel_open_session()
+            .await
+            .expect("session channel");
+        channel
+            .request_subsystem(true, "sftp")
+            .await
+            .expect("sftp subsystem");
         let stream = Box::pin(channel.into_stream());
         let sftp = SftpSession::new(stream).await.expect("sftp session");
         (handle, sftp)
@@ -1528,7 +1551,10 @@ mod tests {
         );
 
         // mkdir on an existing path fails.
-        let err = sftp.create_dir("d1").await.expect_err("mkdir twice must fail");
+        let err = sftp
+            .create_dir("d1")
+            .await
+            .expect_err("mkdir twice must fail");
         assert_eq!(status_of(err), StatusCode::Failure);
     }
 
@@ -1578,10 +1604,7 @@ mod tests {
         let (_h, sftp) = raw_sftp(port).await;
 
         sftp.remove_file("f.txt").await.expect("remove ok");
-        assert!(
-            !exists(&fs, "f.txt"),
-            "file must be gone from the tree"
-        );
+        assert!(!exists(&fs, "f.txt"), "file must be gone from the tree");
 
         let err = sftp
             .remove_file("f.txt")
@@ -1591,7 +1614,10 @@ mod tests {
 
         // A directory is not removable via REMOVE.
         seed_dir(&fs, "d");
-        let err = sftp.remove_file("d").await.expect_err("remove dir must fail");
+        let err = sftp
+            .remove_file("d")
+            .await
+            .expect_err("remove dir must fail");
         assert_eq!(status_of(err), StatusCode::Failure);
     }
 
@@ -1630,9 +1656,7 @@ mod tests {
 
         let mut attrs = FileAttributes::default();
         attrs.permissions = Some(0o600);
-        sftp.set_metadata("f.txt", attrs)
-            .await
-            .expect("setstat ok");
+        sftp.set_metadata("f.txt", attrs).await.expect("setstat ok");
 
         let md = sftp.metadata("f.txt").await.expect("stat after setstat");
         assert_eq!(
@@ -1676,15 +1700,9 @@ mod tests {
         let (_h, sftp) = raw_sftp(port).await;
 
         // Redundant separators / dot components resolve to the same node ...
-        let md = sftp
-            .metadata("/./a//b.txt")
-            .await
-            .expect("normalized stat");
+        let md = sftp.metadata("/./a//b.txt").await.expect("normalized stat");
         assert_eq!(md.len(), 6);
-        let content = sftp
-            .read("/./a//b.txt")
-            .await
-            .expect("normalized read");
+        let content = sftp.read("/./a//b.txt").await.expect("normalized read");
         assert_eq!(content, b"NESTED");
 
         // ... and ".." cannot escape the root: it resolves against it.
@@ -1695,10 +1713,7 @@ mod tests {
         assert_eq!(status_of(err), StatusCode::NoSuchFile);
 
         // "a/../a/b.txt" walks back down into the same tree.
-        let md2 = sftp
-            .metadata("a/../a/b.txt")
-            .await
-            .expect("dot-dot walk");
+        let md2 = sftp.metadata("a/../a/b.txt").await.expect("dot-dot walk");
         assert_eq!(md2.len(), 6);
     }
 
@@ -1713,7 +1728,10 @@ mod tests {
         let fs: Arc<std::sync::Mutex<TNode>> = Arc::new(std::sync::Mutex::new(TNode::new_dir()));
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
-        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
 
         pool.mkdir(id, "newdir").await.expect("mkdir ok");
 
@@ -1741,10 +1759,15 @@ mod tests {
         seed_file(&fs, "b.txt", b"BBB");
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
-        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
 
         // Move: content travels, source disappears.
-        pool.rename(id, "a.txt", "c.txt", false).await.expect("rename ok");
+        pool.rename(id, "a.txt", "c.txt", false)
+            .await
+            .expect("rename ok");
         assert_eq!(find_file(&fs, "c.txt").as_deref(), Some(&b"AAA"[..]));
         assert!(find_file(&fs, "a.txt").is_none());
 
@@ -1757,11 +1780,15 @@ mod tests {
         assert_eq!(find_file(&fs, "b.txt").as_deref(), Some(&b"BBB"[..]));
 
         // Onto itself: a no-op, never a delete.
-        pool.rename(id, "b.txt", "b.txt", true).await.expect("no-op");
+        pool.rename(id, "b.txt", "b.txt", true)
+            .await
+            .expect("no-op");
         assert_eq!(find_file(&fs, "b.txt").as_deref(), Some(&b"BBB"[..]));
 
         // Replace with consent; no parked leftovers.
-        pool.rename(id, "c.txt", "b.txt", true).await.expect("replace ok");
+        pool.rename(id, "c.txt", "b.txt", true)
+            .await
+            .expect("replace ok");
         assert_eq!(find_file(&fs, "b.txt").as_deref(), Some(&b"AAA"[..]));
         assert!(find_file(&fs, "c.txt").is_none());
         assert_eq!(pool.list(id, Some("/")).await.unwrap().len(), 1);
@@ -1784,7 +1811,10 @@ mod tests {
         seed_file(&fs, "f.txt", b"content");
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
-        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
 
         pool.remove(id, "f.txt").await.expect("remove ok");
         assert!(!exists(&fs, "f.txt"), "file must be gone from the tree");
@@ -1808,7 +1838,10 @@ mod tests {
         seed_symlink(&fs, "d/link", "outside.txt");
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
-        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
 
         pool.remove(id, "d").await.expect("recursive remove ok");
 
@@ -1834,11 +1867,17 @@ mod tests {
         seed_symlink(&fs, "link", "data");
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
-        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
 
         pool.remove(id, "link").await.expect("unlink ok");
         assert!(!exists(&fs, "link"));
-        assert_eq!(find_file(&fs, "data/keep.txt").as_deref(), Some(&b"KEEP"[..]));
+        assert_eq!(
+            find_file(&fs, "data/keep.txt").as_deref(),
+            Some(&b"KEEP"[..])
+        );
 
         pool.close(id).await;
     }
@@ -1856,7 +1895,10 @@ mod tests {
         protect_file(&fs, "d/a-lock2.txt");
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
-        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
 
         let err = pool
             .remove(id, "d")
@@ -1874,7 +1916,10 @@ mod tests {
 
         // Collect-and-continue: the free child is gone despite the earlier
         // failures; the locked ones and their parent remain.
-        assert!(!exists(&fs, "d/z-free.txt"), "the walk must continue past errors");
+        assert!(
+            !exists(&fs, "d/z-free.txt"),
+            "the walk must continue past errors"
+        );
         assert!(exists(&fs, "d/a-lock1.txt"));
         assert!(exists(&fs, "d/a-lock2.txt"));
         assert!(exists(&fs, "d"), "the parent must remain (still not empty)");
@@ -1889,7 +1934,10 @@ mod tests {
         seed_dir(&fs, "d");
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
-        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
 
         let st = pool.stat(id, "f.txt").await.expect("stat file");
         assert!(!st.is_dir);
@@ -1916,7 +1964,10 @@ mod tests {
         seed_file(&fs, "f.txt", b"x");
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
-        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
 
         pool.chmod(id, "f.txt", 0o600).await.expect("chmod ok");
         let st = pool.stat(id, "f.txt").await.expect("stat after chmod");
@@ -1941,14 +1992,26 @@ mod tests {
         seed_file(&fs, "f.txt", b"0123456789"); // 10 bytes
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let pool = SftpPool::default();
-        let id = pool.connect(&sftp_test_spec(port), auto_accept_hostkeys()).await.unwrap();
+        let id = pool
+            .connect(&sftp_test_spec(port), auto_accept_hostkeys())
+            .await
+            .unwrap();
 
         // Cap below the size: rejected, and the message carries the ACTUAL
         // size and the cap (M6 — stat-first, so no full read happens first).
-        let err = pool.read(id, "f.txt", 5).await.expect_err("over cap must fail");
+        let err = pool
+            .read(id, "f.txt", 5)
+            .await
+            .expect_err("over cap must fail");
         let msg = err.to_string();
-        assert!(msg.contains("file too large"), "message names the condition: {msg}");
-        assert!(msg.contains("10 bytes"), "message carries the actual size: {msg}");
+        assert!(
+            msg.contains("file too large"),
+            "message names the condition: {msg}"
+        );
+        assert!(
+            msg.contains("10 bytes"),
+            "message carries the actual size: {msg}"
+        );
         assert!(msg.contains("max 5"), "message carries the cap: {msg}");
 
         // At the cap and beyond: the full content comes back.
@@ -1957,7 +2020,9 @@ mod tests {
             b"0123456789"
         );
         assert_eq!(
-            pool.read(id, "f.txt", 99).await.expect("read well over cap"),
+            pool.read(id, "f.txt", 99)
+                .await
+                .expect("read well over cap"),
             b"0123456789"
         );
 
