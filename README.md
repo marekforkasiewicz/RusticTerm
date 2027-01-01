@@ -130,7 +130,7 @@ operating it.
 | `Ctrl+F` | Search in terminal output |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / paste |
 | `Ctrl+Insert` / `Shift+Insert` | Copy / paste |
-| `Ctrl+=` / `Ctrl+-`, `Ctrl+scroll` | Font size |
+| `Ctrl+=` / `Ctrl+-`, `Ctrl+scroll` | Font size (over the file panel: size of the panel text) |
 
 On Windows `Ctrl+C` copies when text is selected and sends `^C` when it is not.
 
@@ -158,7 +158,6 @@ Found a security problem? Please report it privately through the
 
 - RDP has no sound, drive sharing or `/admin` session yet.
 - No X11 forwarding.
-- The SFTP panel only transfers files.
 - macOS is not built or tested.
 
 ## How it is made
