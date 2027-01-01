@@ -32,6 +32,19 @@
       <div id="sidebar-sessions" class="sidebar-section"></div>
       <div id="sidebar-recents" class="sidebar-section"></div>
     </aside>
+    <!-- 0.6.2 (Marek): drag/keyboard-resizable column separators. The sidebar
+         handle sits between the session list and the main column; the files
+         handle between the main column and #sftp-panel (hidden together with
+         it). role=separator + arrows (16 px) per the keyboard spec. -->
+    <div
+      id="handle-sidebar"
+      class="col-resize-handle"
+      role="separator"
+      aria-orientation="vertical"
+      data-i18n-title="tip.resizeSidebar"
+      data-i18n-aria-label="tip.resizeSidebar"
+      tabindex="0"
+    ></div>
     <main id="main">
       <div id="tabbar"></div>
       <div id="panes"></div>
@@ -43,6 +56,17 @@
       </div>
       <div id="statusbar"></div>
     </main>
+    <!-- 0.6.2: files-panel handle; hidden while #sftp-panel is (sftp.js
+         setVisible toggles both). -->
+    <div
+      id="handle-sftp"
+      class="col-resize-handle hidden"
+      role="separator"
+      aria-orientation="vertical"
+      data-i18n-title="tip.resizeFiles"
+      data-i18n-aria-label="tip.resizeFiles"
+      tabindex="0"
+    ></div>
     <aside id="sftp-panel" class="hidden">
       <div class="sftp-header">
         <span class="sftp-title" data-i18n="sftp.title">Files</span>

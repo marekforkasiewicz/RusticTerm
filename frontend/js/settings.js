@@ -6,6 +6,9 @@ import { invoke } from './ipc.js';
 import { createSchemeSelect, normalizeSchemeName } from './schememenu.js';
 import { t } from './i18n.js';
 import { settingsSections } from './settingssections.js';
+// 0.6.2: collect() clamps the panel-font field through the same pure logic
+// the wheel/drag paths use (node-tested in panel-size.test.mjs).
+import { clampPanelFontSize } from './panel-size.js';
 
 /// dbg channel for gate rect probes (same pattern as schememenu.js).
 function _dbg(msg) {
@@ -112,6 +115,10 @@ export async function openSettingsModal(current, opts = {}) {
     schemeW.el.id = 'settings-field-color_scheme';
     const fontSize = numInput(s.font_size || 13, 8, 32);
     fontSize.id = 'settings-field-font_size';
+    // 0.6.2 (Marek): file-panel + session-list text size, 11..24 px. Clamped
+    // again on apply (panel-size.js); the terminal font stays on fontSize.
+    const panelFontSize = numInput(s.panel_font_size || 14, 11, 24);
+    panelFontSize.id = 'settings-field-panel_font_size';
     // 2026-12-30 (visual system T6): friendly labels via <select>; stored
     // value stays a CSS stack. Unknown stack -> old text input (editable,
     // value preserved) so legacy/hand-edited settings keep working.
@@ -189,17 +196,26 @@ export async function openSettingsModal(current, opts = {}) {
       color_scheme: schemeWrap,
       font_size: field(t('settings.fontsize'), fontSize),
       font_family: field(t('settings.fontfamily'), fontFamily),
+      panel_font_size: field(t('settings.panelFontSize'), panelFontSize),
       scrollback: field(t('settings.scrollback'), scrollback),
       language: field(t('settings.language'), langSel),
       restore_tabs: restoreWrap,
       follow_cwd: followWrap,
     };
+    // Hint under the panel-font field (0.6.2): points at the wheel shortcut.
+    wraps.panel_font_size.appendChild(
+      Object.assign(document.createElement('span'), {
+        className: 'field-hint',
+        textContent: t('settings.panelFontSizeHint'),
+      })
+    );
     // Probe targets: the control inside each wrapper (kind = tag name).
     const probeNodes = {
       theme: themeSel,
       color_scheme: schemeW.el,
       font_size: fontSize,
       font_family: fontFamily,
+      panel_font_size: panelFontSize,
       scrollback: scrollback,
       language: langSel,
       restore_tabs: restoreCb,
@@ -333,6 +349,9 @@ export async function openSettingsModal(current, opts = {}) {
         color_scheme: schemeW.value,
         font_size: parseInt(fontSize.value, 10) || 13,
         font_family: fontFamily.value,
+        // 0.6.2: clamp again — the number input's min/max are browser hints,
+        // hand-edited/programmatic values still land here.
+        panel_font_size: clampPanelFontSize(parseInt(panelFontSize.value, 10)),
         scrollback: parseInt(scrollback.value, 10) || 5000,
         restore_tabs: restoreCb.checked,
         follow_cwd: followCb.checked,

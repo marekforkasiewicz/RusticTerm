@@ -27,6 +27,10 @@ const DICT = {
     'settings.scheme': 'Color scheme',
     'settings.preview': 'Scheme preview',
     'settings.fontsize': 'Font size',
+    // 0.6.2: file-panel + session-list text size (Marek: too small on
+    // 2560x1440 / 125% laptops). Terminal font stays on 'settings.fontsize'.
+    'settings.panelFontSize': 'Panel text size',
+    'settings.panelFontSizeHint': 'File panel and session list. Ctrl+scroll over the panel works too.',
     'settings.fontfamily': 'Font family',
     'settings.fontfamily.system': 'System',
     'settings.fontfamily.dejavu': 'DejaVu Sans Mono',
@@ -124,6 +128,9 @@ const DICT = {
     'tip.exportcfg': 'Export config',
     'tip.cfgimport': 'Import config',
     'tip.settings': 'Settings',
+    // 0.6.2: resize handles (role=separator; aria-label via title).
+    'tip.resizeSidebar': 'Resize session list',
+    'tip.resizeFiles': 'Resize file panel',
     'tip.upload': 'Upload file',
     'tip.mkdir': 'New folder',
     'tip.rename': 'Rename…',
@@ -235,6 +242,11 @@ const DICT = {
     'settings.scheme': 'Schemat kolorów',
     'settings.preview': 'Podgląd schematu',
     'settings.fontsize': 'Rozmiar czcionki',
+    // 0.6.2: rozmiar tekstu panelu plików + listy sesji (Marek: za małe na
+    // 2560x1440 / laptopie 125%). Czcionka terminala zostaje przy
+    // 'settings.fontsize'.
+    'settings.panelFontSize': 'Rozmiar liter paneli',
+    'settings.panelFontSizeHint': 'Panel plików i lista sesji. Działa też Ctrl+kółko nad panelem.',
     'settings.fontfamily': 'Rodzina czcionki',
     'settings.fontfamily.system': 'Systemowy',
     'settings.fontfamily.dejavu': 'DejaVu Sans Mono',
@@ -332,6 +344,9 @@ const DICT = {
     'tip.exportcfg': 'Eksportuj konfigurację',
     'tip.cfgimport': 'Importuj konfigurację',
     'tip.settings': 'Ustawienia',
+    // 0.6.2: uchwyty zmiany szerokości (role=separator; etykieta przez title).
+    'tip.resizeSidebar': 'Zmień szerokość listy sesji',
+    'tip.resizeFiles': 'Zmień szerokość panelu plików',
     'tip.upload': 'Prześlij plik',
     'tip.mkdir': 'Nowy folder',
     'tip.rename': 'Zmień nazwę…',
@@ -474,6 +489,11 @@ export function applyI18n(root = document) {
   }
   for (const el of root.querySelectorAll('[data-i18n-placeholder]')) {
     el.placeholder = t(el.dataset.i18nPlaceholder);
+  }
+  // 0.6.2: resize handles carry an accessible name that must follow the
+  // language (role=separator has no visible text).
+  for (const el of root.querySelectorAll('[data-i18n-aria-label]')) {
+    el.setAttribute('aria-label', t(el.dataset.i18nAriaLabel));
   }
   if (root === document) document.documentElement.lang = lang;
 }

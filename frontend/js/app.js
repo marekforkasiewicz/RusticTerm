@@ -10,6 +10,16 @@ import { openExportDialog, initCfgImport } from './configio.js';
 import { initQuickConnect } from './quickconnect.js';
 import { SftpPanel, makeDebouncer } from './sftp.js';
 import { decideCwdFollow } from './cwd-follow.js';
+// 0.6.2 (Marek): resizable sidebar + file panel, panel text size — pure
+// clamping logic, node-tested in panel-size.test.mjs.
+import {
+  DEFAULTS as PANEL_DEFAULTS,
+  clampSftpWidth,
+  clampSidebarWidth,
+  clampPanelFontSize,
+  stepWidth,
+  panelMetaShown,
+} from './panel-size.js';
 import { RetrySchedule, MAX_ATTEMPTS } from './reconnect.js';
 import { t, setLanguage, resolveLanguage, applyI18n } from './i18n.js';
 
@@ -252,6 +262,9 @@ async function boot() {
     const pane = tab ? tab.panes.find((p) => p.id === (focused && focused.paneId)) : null;
     if (!pane || !pane.spec || pane.spec.type !== 'ssh') return;
     sftp.toggle();
+    // 0.6.2: the files handle shows/hides with the panel — log its fresh rect
+    // so the panel-size gate can drag it (rect-probe rule: no hardcoded coords).
+    probeHandles();
     const live = [];
     for (const t of state.tabs) {
       for (const p of t.panes) live.push(p.id);
@@ -342,10 +355,252 @@ async function boot() {
     cwdRefs.delete(p.paneId);
     cwdDebouncers.delete(p.paneId);
   });
+
+  // ---- 0.6.2 (Marek): resizable sidebar + file panel, panel text size -----
+  // Two role=separator handles drive settings.panel_width / sidebar_width;
+  // the STORED values survive window shrinks (the applied width is clamped
+  // to the live window on every apply). Drag persists ONCE on pointerup —
+  // never per move. Ctrl+scroll over the file panel edits panel_font_size
+  // (11..24) and leaves the terminal's font_size alone.
+  const sidebarEl = document.getElementById('sidebar');
+  const sftpPanelEl = document.getElementById('sftp-panel');
+  const handleSidebar = document.getElementById('handle-sidebar');
+  const handleSftp = document.getElementById('handle-sftp');
+
+  /// The clamped width a pane-column currently has (stored value vs window).
+  function currentWidth(kind) {
+    const winW = window.innerWidth || 1280;
+    if (kind === 'sidebar') {
+      return clampSidebarWidth(state.settings.sidebar_width || PANEL_DEFAULTS.sidebarWidth, { winW });
+    }
+    return clampSftpWidth(state.settings.panel_width || PANEL_DEFAULTS.sftpWidth, {
+      winW,
+      sidebarW: currentWidth('sidebar'),
+    });
+  }
+
+  /// Push the stored geometry into the DOM (clamped to the live window).
+  /// Idempotent — safe on boot, settings:changed and window resize.
+  /// 0.6.2 (Claude review): the row meta (folder date / file size) yields to
+  /// the NAME — classes driven by panelMetaShown(). The dbg probe fires only
+  /// when the mode changes: the gate asserts date=0 at the 300 px default and
+  /// date=1 once the panel is widened past 340 px.
+  let metaMode = '';
+  function syncPanelMeta(w) {
+    const shown = panelMetaShown(w);
+    sftpPanelEl.classList.toggle('meta-narrow', !shown.date);
+    sftpPanelEl.classList.toggle('meta-tiny', !shown.size);
+    const mode = `${shown.date ? 1 : 0}${shown.size ? 1 : 0}`;
+    if (mode !== metaMode) {
+      metaMode = mode;
+      _dbg(`sftpmeta date=${shown.date ? 1 : 0} size=${shown.size ? 1 : 0}`);
+    }
+  }
+
+  function applyPanelGeometry() {
+    if (!state.settings) return;
+    const winW = window.innerWidth || 1280;
+    const sidebarW = clampSidebarWidth(state.settings.sidebar_width || PANEL_DEFAULTS.sidebarWidth, { winW });
+    const sftpW = clampSftpWidth(state.settings.panel_width || PANEL_DEFAULTS.sftpWidth, { winW, sidebarW });
+    sidebarEl.style.width = `${sidebarW}px`;
+    sftpPanelEl.style.width = `${sftpW}px`;
+    syncPanelMeta(sftpW);
+    document.documentElement.style.setProperty(
+      '--panel-fs',
+      `${clampPanelFontSize(state.settings.panel_font_size)}px`
+    );
+    // aria-valuenow/min/max track the LIVE clamped range (the max shrinks
+    // with the window; the stored value is untouched).
+    const sftpMax = clampSftpWidth(1e9, { winW, sidebarW });
+    const sideMax = clampSidebarWidth(1e9, { winW });
+    handleSidebar.setAttribute('aria-valuemin', String(PANEL_DEFAULTS.sidebarMin));
+    handleSidebar.setAttribute('aria-valuemax', String(sideMax));
+    handleSidebar.setAttribute('aria-valuenow', String(sidebarW));
+    handleSftp.setAttribute('aria-valuemin', String(PANEL_DEFAULTS.sftpMin));
+    handleSftp.setAttribute('aria-valuemax', String(sftpMax));
+    handleSftp.setAttribute('aria-valuenow', String(sftpW));
+    probeHandles();
+  }
+
+  /// Gate aid: the applied widths (boot, drag end, keyboard, double-click).
+  function probeWidths() {
+    if (!state.settings) return;
+    _dbg(`panelw kind=sidebar w=${currentWidth('sidebar')}`);
+    _dbg(`panelw kind=sftp w=${currentWidth('sftp')}`);
+    // 0.6.2: the applied panel text size — the restart-persistence phase of
+    // the gate asserts it survives an app restart (same probe name the wheel
+    // bump logs).
+    _dbg(`panelfs px=${clampPanelFontSize(state.settings.panel_font_size)}`);
+  }
+
+  /// Gate aid: handle rects (the gate drags them at THESE coordinates, never
+  /// hardcoded — Marek's rect-probe rule). Called from applyPanelGeometry and
+  /// after the panel toggle, so a fresh rect lands once the handle is visible.
+  function probeHandles() {
+    for (const h of [handleSidebar, handleSftp]) {
+      if (!h) continue;
+      const r = h.getBoundingClientRect();
+      _dbg(
+        `rect kind=separator id=${h.id} x=${Math.round(r.x)} y=${Math.round(r.y)} w=${Math.round(r.width)} h=${Math.round(r.height)}`
+      );
+    }
+  }
+
+  /// One persistence write for the panel sizes (drag end / keyboard / reset).
+  async function persistPanelSizes() {
+    if (!state.settings) return;
+    try {
+      const saved = await invoke('set_settings', { settings: state.settings });
+      state.settings = saved;
+      emit('settings:changed', saved);
+    } catch {
+      /* best effort: the layout stays applied locally */
+    }
+  }
+
+  /// During a drag the terminal ResizeObserver fires every frame; throttle
+  /// the resize_terminal sends (Marek) — the final fit lands on drag end.
+  function setTermDragResize(active) {
+    for (const tab of state.tabs) {
+      for (const p of tab.panes) {
+        if (p.xterm && p.xterm.setDragResize) p.xterm.setDragResize(active);
+      }
+    }
+  }
+
+  /// Live (non-persisting) width apply during a drag or key step.
+  function applyWidth(kind, w) {
+    const winW = window.innerWidth || 1280;
+    if (kind === 'sidebar') {
+      const v = clampSidebarWidth(w, { winW });
+      sidebarEl.style.width = `${v}px`;
+      handleSidebar.setAttribute('aria-valuenow', String(v));
+    } else {
+      const v = clampSftpWidth(w, { winW, sidebarW: currentWidth('sidebar') });
+      sftpPanelEl.style.width = `${v}px`;
+      handleSftp.setAttribute('aria-valuenow', String(v));
+      syncPanelMeta(v);
+    }
+  }
+
+  function bindHandle(handle, kind) {
+    let drag = null;
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      drag = { x0: e.clientX, w0: currentWidth(kind) };
+      handle.classList.add('active');
+      setTermDragResize(true);
+    });
+    handle.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      // The files handle sits LEFT of the panel: dragging left widens it.
+      const delta = kind === 'sidebar' ? e.clientX - drag.x0 : drag.x0 - e.clientX;
+      applyWidth(kind, drag.w0 + delta);
+    });
+    const endDrag = () => {
+      if (!drag) return;
+      drag = null;
+      handle.classList.remove('active');
+      setTermDragResize(false); // final exact fit + immediate resize
+      // Persist the STORED width (clamped) — one write after the drag.
+      const winW = window.innerWidth || 1280;
+      if (kind === 'sidebar') {
+        state.settings.sidebar_width = clampSidebarWidth(
+          sidebarEl.getBoundingClientRect().width,
+          { winW }
+        );
+      } else {
+        state.settings.panel_width = clampSftpWidth(sftpPanelEl.getBoundingClientRect().width, {
+          winW,
+          sidebarW: currentWidth('sidebar'),
+        });
+      }
+      persistPanelSizes();
+      probeWidths();
+    };
+    handle.addEventListener('pointerup', endDrag);
+    handle.addEventListener('pointercancel', endDrag);
+    handle.addEventListener('dblclick', () => {
+      // Double-click: back to the default width.
+      if (kind === 'sidebar') state.settings.sidebar_width = PANEL_DEFAULTS.sidebarWidth;
+      else state.settings.panel_width = PANEL_DEFAULTS.sftpWidth;
+      applyPanelGeometry();
+      persistPanelSizes();
+      probeWidths();
+    });
+    handle.addEventListener('keydown', (e) => {
+      // Arrows move the SEPARATOR by 16 px: sidebar handle Right widens it,
+      // files handle Left widens the panel (its separator is the panel's
+      // left edge).
+      let dir;
+      if (e.key === 'ArrowRight') dir = kind === 'sidebar' ? +1 : -1;
+      else if (e.key === 'ArrowLeft') dir = kind === 'sidebar' ? -1 : +1;
+      else return;
+      e.preventDefault();
+      const clamp = kind === 'sidebar' ? clampSidebarWidth : clampSftpWidth;
+      const bounds =
+        kind === 'sidebar'
+          ? { winW: window.innerWidth || 1280 }
+          : { winW: window.innerWidth || 1280, sidebarW: currentWidth('sidebar') };
+      const cur =
+        kind === 'sidebar'
+          ? state.settings.sidebar_width || PANEL_DEFAULTS.sidebarWidth
+          : state.settings.panel_width || PANEL_DEFAULTS.sftpWidth;
+      const next = stepWidth(cur, dir, clamp, bounds);
+      if (kind === 'sidebar') state.settings.sidebar_width = next;
+      else state.settings.panel_width = next;
+      applyPanelGeometry();
+      persistPanelSizes();
+      probeWidths();
+    });
+  }
+  bindHandle(handleSidebar, 'sidebar');
+  bindHandle(handleSftp, 'sftp');
+  // 0.6.2: stored panel geometry + text size onto the DOM before the first
+  // paint of the columns (the handles' aria values land in the same apply).
+  // NOTE: must stay AFTER the const declarations above — boot() would die on
+  // the temporal dead zone otherwise (gate 2027-01-01: empty log, blank UI).
+  applyPanelGeometry();
+  probeWidths();
+
+  /// Ctrl+scroll over the file panel: panel text size only (11..24 px).
+  /// Debounced persistence — wheel events arrive in bursts. NOTE:
+  /// makeDebouncer RETURNS the schedule function itself (sftp.js T11 API),
+  /// so it is called directly — there is no `.schedule` property.
+  const persistPanelFont = makeDebouncer(300);
+  async function bumpPanelFontSize(delta) {
+    if (!state.settings) return;
+    const next = clampPanelFontSize(
+      (state.settings.panel_font_size || PANEL_DEFAULTS.panelFontSize) + delta
+    );
+    if (next === (state.settings.panel_font_size || PANEL_DEFAULTS.panelFontSize)) return;
+    state.settings.panel_font_size = next;
+    document.documentElement.style.setProperty('--panel-fs', `${next}px`);
+    _dbg(`panelfs px=${next}`);
+    persistPanelFont(async () => {
+      try {
+        const saved = await invoke('set_settings', { settings: state.settings });
+        state.settings = saved;
+        emit('settings:changed', saved);
+        _dbg('panelfs-save ok');
+      } catch (e) {
+        _dbg(`panelfs-save fail: ${e && e.message ? e.message : String(e)}`);
+      }
+    });
+  }
+
+  // Window shrink/grow: re-clamp the APPLIED widths; the stored values stay.
+  window.addEventListener('resize', applyPanelGeometry);
+
   on('settings:changed', (s) => {
     state.settings = s;
     applyTheme(s);
     applyLanguage(s);
+    // 0.6.2: widths + panel text follow the settings (modal save/apply,
+    // wheel bump, drag persist — all funnel through here).
+    applyPanelGeometry();
     for (const t of state.tabs) {
       for (const p of t.panes) {
         const v = p.rdp || p.xterm;
@@ -600,10 +855,19 @@ async function boot() {
   // Ctrl+scroll over a pane adjusts the global font size. Terminal panes
   // apply it immediately; RDP panes have no text surface, so the setting
   // persists but has no visible effect there.
+  // 0.6.2 (Marek): over the FILE PANEL the wheel edits the panel text size
+  // only (11..24 px) — the terminal's font_size stays untouched.
   window.addEventListener(
     'wheel',
     (e) => {
       if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.target instanceof Element && e.target.closest('#sftp-panel')) {
+        e.preventDefault();
+        bumpPanelFontSize(e.deltaY < 0 ? +1 : -1).catch((err) =>
+          _dbg(`panelfs-bump fail: ${err && err.message ? err.message : String(err)}`)
+        );
+        return;
+      }
       const cell = e.target instanceof Element ? e.target.closest('.pane-cell') : null;
       if (!cell) return;
       e.preventDefault();

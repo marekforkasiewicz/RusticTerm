@@ -15,6 +15,21 @@ function _dbg(msg) {
   } catch (_) {}
 }
 
+/// 0.6.2 (Marek 2027-01-01, "oznacz czytelnie katalogi ikona"): row markers
+/// as inline SVG. The webview host has NO emoji font installed, so the old
+/// 📁/📄 text glyphs rendered as empty tofu boxes — directories and files
+/// were indistinguishable. currentColor + 1em keeps the icons theme-aware
+/// and scales them with the panel text size (Ctrl+wheel).
+const DIR_ICON_SVG =
+  '<svg viewBox="0 0 16 16" width="1em" height="1em" aria-hidden="true" focusable="false">' +
+  '<path fill="currentColor" d="M1.2 3.1a.8.8 0 0 1 .8-.8h4.1l1.6 1.6h6.9a.8.8 0 0 1 .8.8v8.2a.8.8 0 0 1-.8.8H2a.8.8 0 0 1-.8-.8z"/>' +
+  '</svg>';
+const FILE_ICON_SVG =
+  '<svg viewBox="0 0 16 16" width="1em" height="1em" aria-hidden="true" focusable="false">' +
+  '<path fill="currentColor" d="M3.6 1.6a.8.8 0 0 1 .8-.8h5l3.4 3.4v9.8a.8.8 0 0 1-.8.8H4.4a.8.8 0 0 1-.8-.8z" opacity=".6"/>' +
+  '<path fill="currentColor" d="M9.2 1.1l3.7 3.7H9.9a.7.7 0 0 1-.7-.7z"/>' +
+  '</svg>';
+
 /// Transfer tokens: crypto.randomUUID when the webview exposes it, otherwise
 /// a timestamp+random fallback (Tauri's Linux origin is not always secure).
 function newToken() {
@@ -262,6 +277,10 @@ export class SftpPanel {
   setVisible(v) {
     this.visible = v;
     this.el.classList.toggle('hidden', !v);
+    // 0.6.2: the files-panel resize handle hides with the panel (otherwise
+    // it would dangle at the window edge with nothing to resize).
+    const handle = document.getElementById('handle-sftp');
+    if (handle) handle.classList.toggle('hidden', !v);
     _dbg(`sftpvisible=${this.visible}`);
   }
 
@@ -427,15 +446,17 @@ export class SftpPanel {
     }
     for (const e of entries) {
       const row = document.createElement('div');
-      row.className = 'sftp-entry';
+      row.className = `sftp-entry ${e.is_dir ? 'is-dir' : 'is-file'}`;
       if (this.sel.has(e.name)) row.classList.add('selected');
       const icon = document.createElement('span');
-      icon.className = 'sftp-icon';
-      icon.textContent = e.is_dir ? '\u{1F4C1}' : '\u{1F4C4}';
+      icon.className = `sftp-icon ${e.is_dir ? 'sftp-icon-dir' : 'sftp-icon-file'}`;
+      icon.innerHTML = e.is_dir ? DIR_ICON_SVG : FILE_ICON_SVG;
       const name = document.createElement('span');
       name.className = 'sftp-name';
       name.textContent = e.name;
-      name.title = `${e.name}${e.is_dir ? '' : ` (${formatSize(e.size)})`}`;
+      // 0.6.2 (Claude review): the row title carries the meta EVEN WHEN the
+      // meta column is hidden at narrow panel widths — nothing is lost.
+      name.title = `${e.name} (${e.is_dir ? formatMtime(e.mtime) : formatSize(e.size)})`;
       const meta = document.createElement('span');
       meta.className = 'sftp-meta';
       meta.textContent = e.is_dir ? formatMtime(e.mtime) : formatSize(e.size);

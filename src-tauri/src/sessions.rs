@@ -194,6 +194,19 @@ pub struct Settings {
     /// it from `Default`, which is ON (fail-safe: matching the frontend's
     /// `s.follow_cwd !== false` check in settings.js).
     pub follow_cwd: bool,
+    /// 0.6.2 (Marek 2027-01-01): resizable panels. Persisted widths of the
+    /// file panel and the session sidebar in CSS px; the frontend clamps
+    /// them to the window on apply (the STORED value survives a window
+    /// shrink). Old settings files lack the keys — struct-level serde
+    /// default fills the 0.6.2 defaults (300 / 220; the panel default grew
+    /// from the 0.6.1 240 px so long names keep priority — Claude review).
+    pub panel_width: u32,
+    pub sidebar_width: u32,
+    /// 0.6.2: text size of the file panel + session list in px (11..24,
+    /// default 14 — Marek: 12/13 px was too small on 2560x1440 and a 125%
+    /// laptop). Ctrl+wheel over the panel and the Appearance-tab field both
+    /// edit it; the terminal's font_size stays independent.
+    pub panel_font_size: u8,
 }
 
 impl Default for Settings {
@@ -210,6 +223,10 @@ impl Default for Settings {
             // T9 (0.6.0): follow_cwd defaults ON — old files load with the
             // feature enabled; users opt out via the General-tab toggle.
             follow_cwd: true,
+            // 0.6.2: the 0.6.1 CSS widths and Marek's 14 px panel default.
+            panel_width: 300,
+            sidebar_width: 220,
+            panel_font_size: 14,
         }
     }
 }
@@ -702,6 +719,62 @@ mod tests {
         store.set_settings(&s);
         let store3 = Store::open(dir.path().to_path_buf());
         assert!(store3.get_settings().follow_cwd);
+    }
+
+    /// 0.6.2 (Marek): resizable panels + panel text size. Three new Settings
+    /// keys; an old settings file without them must load with the 0.6.2
+    /// defaults (struct-level serde default — panel 300 px per the Claude
+    /// review, name has priority), and the values round-trip through
+    /// set_settings.
+    #[test]
+    fn panel_size_fields_default_and_roundtrip() {
+        let dir = TempDir::new().unwrap();
+        // A 0.6.1-era file: no panel_width / sidebar_width / panel_font_size.
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"theme":"dark","color_scheme":"dark","font_size":16,"font_family":"mono","scrollback":5000,"restore_tabs":false}"#,
+        )
+        .unwrap();
+        let store = Store::open(dir.path().to_path_buf());
+        let s = store.get_settings();
+        assert_eq!(
+            s.panel_width, 300,
+            "old file: panel gets the 0.6.2 default (name priority)"
+        );
+        assert_eq!(
+            s.sidebar_width, 220,
+            "old file: sidebar keeps the 220 px width"
+        );
+        assert_eq!(
+            s.panel_font_size, 14,
+            "old file: panel text defaults to 14 px"
+        );
+
+        // Drag-persisted values round-trip …
+        let mut s = store.get_settings();
+        s.panel_width = 512;
+        s.sidebar_width = 300;
+        s.panel_font_size = 18;
+        store.set_settings(&s);
+        let store2 = Store::open(dir.path().to_path_buf());
+        let s2 = store2.get_settings();
+        assert_eq!(s2.panel_width, 512);
+        assert_eq!(s2.sidebar_width, 300);
+        assert_eq!(s2.panel_font_size, 18);
+
+        // … and a partial file mixing old keys with the new ones keeps both.
+        std::fs::write(
+            dir.path().join("settings.json"),
+            r#"{"theme":"light","scrollback":9000,"panel_width":400,"panel_font_size":12}"#,
+        )
+        .unwrap();
+        let store3 = Store::open(dir.path().to_path_buf());
+        let s3 = store3.get_settings();
+        assert_eq!(s3.theme, "light");
+        assert_eq!(s3.scrollback, 9000);
+        assert_eq!(s3.panel_width, 400);
+        assert_eq!(s3.panel_font_size, 12);
+        assert_eq!(s3.sidebar_width, 220, "missing key still takes the default");
     }
 
     /// F6: replace_sessions rewrites the whole list atomically (the startup

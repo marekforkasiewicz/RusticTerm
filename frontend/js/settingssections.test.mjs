@@ -20,17 +20,19 @@ for (const sec of sections) {
 
 // 2. Field placement: appearance carries the look-and-feel fields, general
 //    the behavioural ones.
-assert.deepEqual(sections[0].fields, ['theme', 'color_scheme', 'font_size', 'font_family']);
+assert.deepEqual(sections[0].fields, ['theme', 'color_scheme', 'font_size', 'font_family', 'panel_font_size']);
 assert.deepEqual(sections[1].fields, ['scrollback', 'language', 'restore_tabs', 'follow_cwd']);
 
-// 3. The two lists together are exactly the eight settings keys — no
-//    duplicates, no orphans (a new settings key must be placed explicitly).
+// 3. The two lists together are exactly the nine settings keys the modal
+//    edits — no duplicates, no orphans (a new settings key must be placed
+//    explicitly).
 const all = [...sections[0].fields, ...sections[1].fields];
 const expected = [
   'theme',
   'color_scheme',
   'font_size',
   'font_family',
+  'panel_font_size',
   'scrollback',
   'language',
   'restore_tabs',

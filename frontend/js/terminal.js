@@ -2,6 +2,8 @@
 import { invoke, makeChannel, encodeB64, listenEvent } from './ipc.js';
 import { state, emit } from './state.js';
 import { t } from './i18n.js';
+// 0.6.2: coalesce resize_terminal sends while a panel drag is in flight.
+import { throttleTrailing } from './resize.js';
 
 /// base64 -> Uint8Array is in ipc.js; module-local report helper for the
 /// permanent T8 diagnostics (gates filter `dbg:` lines from error checks).
@@ -275,6 +277,30 @@ export class TerminalPane {
     this._exitedEl = null;
     this.onExitCb = null; // set by TabManager to render dead state
     this.ownerPane = null; // set by TabManager; terminalId stays synced to it on every connect
+    // 0.6.2 (Marek): while a panel resize drag is active the ResizeObserver
+    // fires every frame — throttle the backend resize sends (100 ms trailing);
+    // setDragResize(false) lands the final exact resize immediately.
+    this._dragResizing = false;
+    this._resizeThrottled = throttleTrailing(() => this._pushResize(), 100);
+  }
+
+  /// 0.6.2: drag mode on/off (app.js handle drags). Off = final fit + send.
+  setDragResize(active) {
+    const on = !!active;
+    if (this._dragResizing === on) return;
+    this._dragResizing = on;
+    if (!on) this._fitAndResize();
+  }
+
+  /// Send the current cols/rows to the backend (no fit — the caller fitted).
+  _pushResize() {
+    if (this.terminalId && this.term) {
+      invoke('resize_terminal', {
+        id: this.terminalId,
+        cols: this.term.cols,
+        rows: this.term.rows,
+      }).catch(() => {});
+    }
   }
 
   /// Create and open the xterm instance inside `hostEl`.
@@ -726,13 +752,17 @@ export class TerminalPane {
       // container may be hidden; skip
     }
     this._reportTermRect();
-    if (this.terminalId && this.term) {
-      invoke('resize_terminal', {
-        id: this.terminalId,
-        cols: this.term.cols,
-        rows: this.term.rows,
-      }).catch(() => {});
+    // 0.6.2: gate probe — the cols/rows the backend terminal runs with
+    // (additive dbg line; the panel-size gate asserts cols shrink when the
+    // file panel is widened).
+    if (this.terminalId) {
+      _report(`dbg: termsize cols=${this.term.cols} rows=${this.term.rows}`);
     }
+    if (!this.terminalId || !this.term) return;
+    // 0.6.2: during a panel drag the observer fires every frame — coalesce
+    // the backend sends; the final one lands via setDragResize(false).
+    if (this._dragResizing) this._resizeThrottled();
+    else this._pushResize();
   }
 
   fitAndResize() {
@@ -764,6 +794,10 @@ export class TerminalPane {
       onChunk: channel,
     });
     if (this._estWaiter) this._estWaiter.matchId(this.terminalId);
+    // 0.6.2: the pane may have been resized/hidden while the backend came
+    // up — re-fit now so the visible grid matches the container (and the
+    // gate gets its cols baseline without waiting for an incidental resize).
+    this._fitAndResize();
     // Keep the owning pane's id in sync on every connect (initial AND
     // reconnect), so term-exit / host-key lookups by terminalId never miss.
     if (this.ownerPane) this.ownerPane.terminalId = this.terminalId;
