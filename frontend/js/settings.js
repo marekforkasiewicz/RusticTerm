@@ -115,7 +115,7 @@ export async function openSettingsModal(current, opts = {}) {
     schemeW.el.id = 'settings-field-color_scheme';
     const fontSize = numInput(s.font_size || 13, 8, 32);
     fontSize.id = 'settings-field-font_size';
-    // 0.6.2 (Marek): file-panel + session-list text size, 11..24 px. Clamped
+    // 0.6.2: file-panel + session-list text size, 11..24 px. Clamped
     // again on apply (panel-size.js); the terminal font stays on fontSize.
     const panelFontSize = numInput(s.panel_font_size || 14, 11, 24);
     panelFontSize.id = 'settings-field-panel_font_size';

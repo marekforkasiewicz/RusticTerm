@@ -1,4 +1,4 @@
-// Node tests for the 0.6.2 resizable-panel pure logic (Marek 2027-01-01:
+// Node tests for the 0.6.2 resizable-panel pure logic (2027-01-01:
 // panel text too small at 2560x1440 / 125% laptop; panel not resizable).
 // Run: node frontend/js/panel-size.test.mjs
 import assert from 'node:assert';
@@ -25,7 +25,7 @@ assert.strictEqual(DEFAULTS.terminalMin, 300);
 // --- SFTP panel width: floor 220, ceiling = min(60% of window, window -
 // terminalMin - sidebar - handles). The terminal-min ceiling binds on small
 // windows, the 60% ceiling on wide ones. -------------------------------------
-// 1280 px window, 220 px sidebar, two 1 px separator lines (Marek review 2:
+// 1280 px window, 220 px sidebar, two 1 px separator lines (
 // the visible line is 1 px, the grab zone is an overlay): 60% = 768; terminal
 // ceiling = 1280 - 300 - 220 - 2 = 758 -> the terminal rule binds.
 assert.strictEqual(clampSftpWidth(900, { winW: 1280, sidebarW: 220 }), 758);

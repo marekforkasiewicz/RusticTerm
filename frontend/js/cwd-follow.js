@@ -1,4 +1,4 @@
-// 0.6.2: the pure decision behind the SFTP panel's cwd-follow (Marek bug
+// 0.6.2: the pure decision behind the SFTP panel's cwd-follow (bug
 // report 2027-01-01: EVERY term:cwd report yanked the panel back to the
 // shell's cwd — `ls`/Enter prompts cleared the selection and moved the panel
 // out of whatever directory the user had opened). Node-tested in

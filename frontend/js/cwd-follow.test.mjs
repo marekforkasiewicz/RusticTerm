@@ -1,4 +1,4 @@
-// Node tests for the 0.6.2 SFTP cwd-follow decision (Marek's bug report,
+// Node tests for the 0.6.2 SFTP cwd-follow decision (bug report,
 // 2027-01-01: every term:cwd report yanked the panel back to the shell's
 // cwd). Run: node frontend/js/cwd-follow.test.mjs
 // The five numbered comments below map 1:1 to the five required behaviours.

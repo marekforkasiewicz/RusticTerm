@@ -15,7 +15,7 @@ function _dbg(msg) {
   } catch (_) {}
 }
 
-/// 0.6.2 (Marek 2027-01-01, "oznacz czytelnie katalogi ikona"): row markers
+/// 0.6.2: row markers
 /// as inline SVG. The webview host has NO emoji font installed, so the old
 /// 📁/📄 text glyphs rendered as empty tofu boxes — directories and files
 /// were indistinguishable. currentColor + 1em keeps the icons theme-aware

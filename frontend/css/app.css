@@ -38,7 +38,7 @@ html[data-theme='dark'] {
   --grp-telnet: #d29922;
   --grp-serial: #a371f7;
   --grp-rdp: #f778ba;
-  /* 0.6.2 (Marek): text size of the file panel + session list, in px.
+  /* 0.6.2: text size of the file panel + session list, in px.
      app.js writes this from settings.panel_font_size (11..24, default 14);
      meta/status/breadcrumb text derives from it with a 12 px floor. */
   --panel-fs: 14px;
@@ -98,8 +98,8 @@ body {
   overflow: hidden;
 }
 
-/* ---- 0.6.2: column resize handles (Marek) ---------------------------------
-   Marek review 2 (2027-01-01): the old 6 px strip was too heavy. Now the
+/* ---- 0.6.2: column resize handles ---------------------------------
+   The old 6 px strip was too heavy. Now the
    handle element IS the visible line — 1 px in --border, exactly like every
    other edge (the #sidebar border-right / #sftp-panel border-left it
    replaces were removed). Hover, drag and keyboard focus widen it to 2 px in
@@ -631,7 +631,7 @@ body.drag-active {
   gap: 8px;
   padding: 5px 8px;
   /* 0.6.2: session list text follows --panel-fs like the file panel
-     (Marek: >= 14 px default); the row grows with it. */
+     (>= 14 px default); the row grows with it. */
   min-height: 36px;
   border-radius: 5px;
   cursor: pointer;
@@ -1240,7 +1240,7 @@ input[type='radio']:checked {
   gap: 3px;
   padding: 5px 8px;
   /* 0.6.2: panel text scales with --panel-fs; meta-class text keeps a 12 px
-     floor (Marek: meta and status >= 12 px). */
+     floor (meta and status >= 12 px). */
   font-size: max(12px, calc(var(--panel-fs, 14px) - 2px));
   border-bottom: 1px solid var(--border);
   user-select: none;
@@ -1317,7 +1317,7 @@ input[type='radio']:checked {
   display: flex;
   align-items: center;
   gap: 6px;
-  /* 0.6.2: Marek — 12 px was too small on 2560x1440 / 125% laptops; the row
+  /* 0.6.2: 12 px was too small on 2560x1440 / 125% laptops; the row
      grows with --panel-fs (11..24 px, default 14) and gets taller padding. */
   padding: 5px 8px;
   font-size: var(--panel-fs, 14px);
@@ -1341,7 +1341,7 @@ input[type='radio']:checked {
   display: block;
 }
 
-/* 0.6.2 (Marek): directories are unmistakable — accent-coloured folder,
+/* 0.6.2: directories are unmistakable — accent-coloured folder,
    muted document for files. The host has no emoji font, so text glyphs
    used to render as tofu boxes. */
 .sftp-icon-dir {
@@ -1362,14 +1362,14 @@ input[type='radio']:checked {
 .sftp-meta {
   flex: none;
   color: var(--fg-dim);
-  /* 0.6.2: meta text keeps a 12 px floor (Marek). */
+  /* 0.6.2: meta text keeps a 12 px floor. */
   font-size: max(12px, calc(var(--panel-fs, 14px) - 2px));
   white-space: nowrap;
 }
 
 .sftp-status {
   padding: 4px 8px;
-  /* 0.6.2: status text keeps a 12 px floor (Marek). */
+  /* 0.6.2: status text keeps a 12 px floor. */
   font-size: max(12px, calc(var(--panel-fs, 14px) - 2px));
   color: var(--fg-dim);
   border-top: 1px solid var(--border);

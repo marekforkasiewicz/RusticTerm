@@ -27,7 +27,7 @@ const DICT = {
     'settings.scheme': 'Color scheme',
     'settings.preview': 'Scheme preview',
     'settings.fontsize': 'Font size',
-    // 0.6.2: file-panel + session-list text size (Marek: too small on
+    // 0.6.2: file-panel + session-list text size (too small on
     // 2560x1440 / 125% laptops). Terminal font stays on 'settings.fontsize'.
     'settings.panelFontSize': 'Panel text size',
     'settings.panelFontSizeHint': 'File panel and session list. Ctrl+scroll over the panel works too.',
@@ -242,7 +242,7 @@ const DICT = {
     'settings.scheme': 'Schemat kolorów',
     'settings.preview': 'Podgląd schematu',
     'settings.fontsize': 'Rozmiar czcionki',
-    // 0.6.2: rozmiar tekstu panelu plików + listy sesji (Marek: za małe na
+    // 0.6.2: rozmiar tekstu panelu plików + listy sesji (za małe na
     // 2560x1440 / laptopie 125%). Czcionka terminala zostaje przy
     // 'settings.fontsize'.
     'settings.panelFontSize': 'Rozmiar liter paneli',

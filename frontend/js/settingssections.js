@@ -14,7 +14,7 @@ export function settingsSections() {
       id: 'appearance',
       labelKey: 'settings.tab.appearance',
       // 0.6.2: panel_font_size ("Panel text size") joins the look-and-feel
-      // fields — Marek: file-panel/session-list text must be readable.
+      // fields — file-panel/session-list text must be readable.
       fields: ['theme', 'color_scheme', 'font_size', 'font_family', 'panel_font_size'],
     },
     {

@@ -1,5 +1,5 @@
 // Pure width/font-size logic for the resizable sidebar + file panel
-// (Marek 2027-01-01: panel not resizable by mouse, text too small).
+// (panel not resizable by mouse, text too small).
 // No DOM, no Tauri imports — unit-testable under node (panel-size.test.mjs).
 // The drag handler (app.js) feeds live window measurements in; every result
 // is a non-negative integer of CSS pixels.
@@ -7,13 +7,13 @@
 export const DEFAULTS = {
   sftpWidth: 300, // 0.6.2 default: long names keep priority (Claude review 2027-01-01)
   sidebarWidth: 220, // the 0.6.1/0.6.2 CSS width of #sidebar
-  panelFontSize: 14, // Marek: >= 14 px default for panel + session list
+  panelFontSize: 14, // >= 14 px default for panel + session list
   sftpMin: 220,
   sidebarMin: 160,
   panelFontMin: 11,
   panelFontMax: 24,
   terminalMin: 300, // the terminal keeps at least this much width
-  handleW: 2, // two 1 px separator lines (Marek review 2: the strip is 1 px,
+  handleW: 2, // two 1 px separator lines (the strip is 1 px,
   // the >= 8 px grab zone is an invisible overlay with no layout footprint)
   sftpMaxFrac: 0.6, // panel: at most 60% of the window
   sidebarMaxFrac: 0.4, // sidebar: at most 40% of the window

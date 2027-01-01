@@ -1028,7 +1028,7 @@ mod tests {
                 for secret in ["SECRET-NAME", "SECRET-HOST", "SECRET-USER", "SECRET-PW"] {
                     assert!(
                         !reason.contains(secret),
-                        "reason must not leak {secret:?}: {reason:?}"
+                        "the reason must not contain session data"
                     );
                 }
             }

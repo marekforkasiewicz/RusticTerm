@@ -10,7 +10,7 @@ import { openExportDialog, initCfgImport } from './configio.js';
 import { initQuickConnect } from './quickconnect.js';
 import { SftpPanel, makeDebouncer } from './sftp.js';
 import { decideCwdFollow } from './cwd-follow.js';
-// 0.6.2 (Marek): resizable sidebar + file panel, panel text size — pure
+// 0.6.2: resizable sidebar + file panel, panel text size — pure
 // clamping logic, node-tested in panel-size.test.mjs.
 import {
   DEFAULTS as PANEL_DEFAULTS,
@@ -277,7 +277,7 @@ async function boot() {
     _dbg(`connstate pane=${p.paneId} state=${p.state}`);
     updateStatus();
   });
-  // T11 (0.6.0) / 0.6.2 fix (Marek bug 2027-01-01): the shell reported its
+  // T11 (0.6.0) / 0.6.2 fix: the shell reported its
   // cwd (OSC 7 via a Cwd chunk). The OLD handler dragged the panel back on
   // EVERY report (ls/Enter prompts included) and cleared the selection. The
   // decision now lives in the pure cwd-follow.js (node-tested): identical
@@ -356,7 +356,7 @@ async function boot() {
     cwdDebouncers.delete(p.paneId);
   });
 
-  // ---- 0.6.2 (Marek): resizable sidebar + file panel, panel text size -----
+  // ---- 0.6.2: resizable sidebar + file panel, panel text size -----
   // Two role=separator handles drive settings.panel_width / sidebar_width;
   // the STORED values survive window shrinks (the applied width is clamped
   // to the live window on every apply). Drag persists ONCE on pointerup —
@@ -434,7 +434,7 @@ async function boot() {
   }
 
   /// Gate aid: handle rects (the gate drags them at THESE coordinates, never
-  /// hardcoded — Marek's rect-probe rule). Called from applyPanelGeometry and
+  /// hardcoded). Called from applyPanelGeometry and
   /// after the panel toggle, so a fresh rect lands once the handle is visible.
   function probeHandles() {
     for (const h of [handleSidebar, handleSftp]) {
@@ -459,7 +459,7 @@ async function boot() {
   }
 
   /// During a drag the terminal ResizeObserver fires every frame; throttle
-  /// the resize_terminal sends (Marek) — the final fit lands on drag end.
+  /// the resize_terminal sends — the final fit lands on drag end.
   function setTermDragResize(active) {
     for (const tab of state.tabs) {
       for (const p of tab.panes) {
@@ -855,7 +855,7 @@ async function boot() {
   // Ctrl+scroll over a pane adjusts the global font size. Terminal panes
   // apply it immediately; RDP panes have no text surface, so the setting
   // persists but has no visible effect there.
-  // 0.6.2 (Marek): over the FILE PANEL the wheel edits the panel text size
+  // 0.6.2: over the FILE PANEL the wheel edits the panel text size
   // only (11..24 px) — the terminal's font_size stays untouched.
   window.addEventListener(
     'wheel',

@@ -277,7 +277,7 @@ export class TerminalPane {
     this._exitedEl = null;
     this.onExitCb = null; // set by TabManager to render dead state
     this.ownerPane = null; // set by TabManager; terminalId stays synced to it on every connect
-    // 0.6.2 (Marek): while a panel resize drag is active the ResizeObserver
+    // 0.6.2: while a panel resize drag is active the ResizeObserver
     // fires every frame — throttle the backend resize sends (100 ms trailing);
     // setDragResize(false) lands the final exact resize immediately.
     this._dragResizing = false;
