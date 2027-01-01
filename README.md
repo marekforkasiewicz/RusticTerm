@@ -99,6 +99,20 @@ Every push and pull request is checked on GitHub. To run the same checks locally
 npm ci && npm run lint && npm test   # Node.js is needed only for these checks
 ```
 
+## Code signing policy
+
+The Windows installers are not signed yet. The plan is to use the free code
+signing for open source projects provided by [SignPath.io](https://signpath.io),
+with a certificate by [SignPath Foundation](https://signpath.org).
+
+- Committer, reviewer and approver: [Marek Forkasiewicz](https://github.com/marekforkasiewicz)
+- Only installers built by GitHub Actions from a tag in this repository will be
+  signed, and every release is approved by hand.
+
+**Privacy:** this program will not transfer any information to other networked
+systems unless specifically requested by the user or the person installing or
+operating it.
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |
