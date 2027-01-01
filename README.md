@@ -32,7 +32,15 @@ Written with the help of local AI.
   `ssh_config`. Export and import of the whole configuration.
 - **Picks up where you left off:** automatic reconnect, saved terminal output,
   optional restore of open tabs.
-- **Light and dark theme,** a set of terminal colour schemes, Polish and English.
+- **Full colour terminal** with 17 colour schemes (Dracula, Nord, Solarized, Gruvbox,
+  Tokyo Night and others), picked from a list with a live preview.
+- **Light and dark theme,** Polish and English.
+
+![Coloured terminal output in the Dracula scheme](docs/terminal-colors.png)
+*The colours come from the programs you run, here `ls` and `git diff`. Demo data.*
+
+![Choosing a colour scheme in Settings](docs/color-schemes.png)
+*Settings, Appearance, Color scheme. Demo data.*
 
 ## Where it is going
 
