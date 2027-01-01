@@ -46,3 +46,8 @@ arboard = { version = "3", features = ["wayland-data-control"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints.clippy]
+await_holding_lock = "deny"
+too_many_arguments = "allow"
+type_complexity = "allow"

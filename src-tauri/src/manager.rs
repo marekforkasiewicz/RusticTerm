@@ -200,7 +200,7 @@ async fn run_backend(
                 auth: auth.clone(),
                 cols: size.0,
                 rows: size.1,
-                hostkey: hostkey,
+                hostkey,
                 auth_prompt: Some(auth_prompt),
                 // T6 (0.2.0): jump host, port forwardings, ssh-agent.
                 jump: jump.clone(),

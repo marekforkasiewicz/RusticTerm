@@ -84,6 +84,12 @@ impl TelnetState {
     }
 }
 
+impl Default for TelnetState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn push_reply(state: &mut TelnetState, cmd: u8, opt: u8) {
     state.replies.extend_from_slice(&[IAC, cmd, opt]);
 }

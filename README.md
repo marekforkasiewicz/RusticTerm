@@ -92,6 +92,13 @@ cargo tauri dev       # or run it for development
 cargo test            # backend tests; frontend: node --test in frontend/js
 ```
 
+Every push and pull request is checked on GitHub. To run the same checks locally:
+
+```sh
+(cd src-tauri && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings)
+npm ci && npm run lint && npm test   # Node.js is needed only for these checks
+```
+
 ## Keyboard shortcuts
 
 | Shortcut | Action |

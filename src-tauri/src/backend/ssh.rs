@@ -116,11 +116,10 @@ impl client::Handler for SshHandler {
             Some((dest_host, dest_port)) => {
                 reply.accept().await;
                 tokio::spawn(async move {
-                    match tokio::net::TcpStream::connect((dest_host.as_str(), dest_port)).await {
-                        Ok(tcp) => {
-                            bridge(channel.into_stream(), tcp).await;
-                        }
-                        Err(_) => {}
+                    if let Ok(tcp) =
+                        tokio::net::TcpStream::connect((dest_host.as_str(), dest_port)).await
+                    {
+                        bridge(channel.into_stream(), tcp).await;
                     }
                 });
             }
@@ -650,7 +649,9 @@ async fn socks_serve(
                     let mut ip = [0u8; 16];
                     tcp.read_exact(&mut ip).await?;
                     let hextets: Vec<String> = ip
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|c| format!("{:x}", u16::from_be_bytes([c[0], c[1]])))
                         .collect();
                     format!("[{}]", hextets.join(":"))
@@ -1250,7 +1251,7 @@ mod tests {
                 }),
                 Some(mut resp) => {
                     let mut answers = Vec::new();
-                    while let Some(ans) = resp.next() {
+                    for ans in resp.by_ref() {
                         answers.push(String::from_utf8_lossy(&ans).into_owned());
                     }
                     if self.accept_kbd && answers.first().map(|s| s == "pw").unwrap_or(false) {
@@ -1296,13 +1297,12 @@ mod tests {
         ) -> Result<(), Self::Error> {
             reply.accept().await;
             self.tunneled.lock().unwrap().insert(channel.id());
-            match tokio::net::TcpStream::connect((host_to_connect, port_to_connect as u16)).await {
-                Ok(tcp) => {
-                    tokio::spawn(async move {
-                        super::bridge(channel.into_stream(), tcp).await;
-                    });
-                }
-                Err(_) => {}
+            if let Ok(tcp) =
+                tokio::net::TcpStream::connect((host_to_connect, port_to_connect as u16)).await
+            {
+                tokio::spawn(async move {
+                    super::bridge(channel.into_stream(), tcp).await;
+                });
             }
             Ok(())
         }

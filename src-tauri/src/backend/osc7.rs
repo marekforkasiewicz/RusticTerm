@@ -377,7 +377,7 @@ mod tests {
         // A payload over the 4096 B cap: dropped, resync to ground, no panic.
         let mut p = Osc7Parser::new();
         let mut big = b"\x1b]7;file://localhost".to_vec();
-        big.extend(std::iter::repeat(b'A').take(5000));
+        big.extend(std::iter::repeat_n(b'A', 5000));
         big.push(b'\x07');
         assert_eq!(p.feed(&big), None);
         // The scanner resynced: a normal sequence right after still works.

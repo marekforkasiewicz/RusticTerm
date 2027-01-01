@@ -60,10 +60,10 @@ pub fn forget_password(session_id: &str) {
 /// (SSH password auth or RDP password).
 pub fn password_of(spec: &SessionSpec) -> Option<&str> {
     match spec {
-        SessionSpec::Ssh { auth, .. } => match auth {
-            SshAuth::Password(p) => Some(p.as_str()),
-            _ => None,
-        },
+        SessionSpec::Ssh {
+            auth: SshAuth::Password(p),
+            ..
+        } => Some(p.as_str()),
         SessionSpec::Rdp { password, .. } => password.as_deref(),
         _ => None,
     }

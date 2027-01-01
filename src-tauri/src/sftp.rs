@@ -416,8 +416,10 @@ impl SftpPool {
     pub async fn chmod(&self, id: Uuid, path: &str, mode: u32) -> anyhow::Result<()> {
         let conn = self.get(id).await?;
         let guard = conn.lock().await;
-        let mut attrs = FileAttributes::default();
-        attrs.permissions = Some(mode);
+        let attrs = FileAttributes {
+            permissions: Some(mode),
+            ..Default::default()
+        };
         guard.sftp.set_metadata(path, attrs).await?;
         Ok(())
     }
@@ -1242,7 +1244,7 @@ mod tests {
             .unwrap();
         pool.close(id).await;
 
-        let evs = events.lock().unwrap();
+        let evs = events.lock().unwrap().clone();
         let last = evs.last().unwrap();
         assert_eq!(last.state, "done");
         assert_eq!(last.done, 200_000);
@@ -1265,7 +1267,7 @@ mod tests {
         let ev2 = Arc::clone(&events2);
         let mut cb2 = move |p: SftpProgress| {
             ev2.lock().unwrap().push(p);
-            if ev2.lock().unwrap().len() >= 1 {
+            if !ev2.lock().unwrap().is_empty() {
                 cancel2.store(true, Ordering::Relaxed);
             }
         };
@@ -1654,8 +1656,10 @@ mod tests {
         let port = start_sftp_test_server(Arc::clone(&fs)).await;
         let (_h, sftp) = raw_sftp(port).await;
 
-        let mut attrs = FileAttributes::default();
-        attrs.permissions = Some(0o600);
+        let attrs = FileAttributes {
+            permissions: Some(0o600),
+            ..Default::default()
+        };
         sftp.set_metadata("f.txt", attrs).await.expect("setstat ok");
 
         let md = sftp.metadata("f.txt").await.expect("stat after setstat");

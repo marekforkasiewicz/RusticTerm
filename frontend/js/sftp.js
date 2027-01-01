@@ -526,7 +526,7 @@ export class SftpPanel {
   /// arrive on a dedicated Channel and drive the row's bar.
   async _downloadOne(entry, name) {
     const token = newToken();
-    const row = this._progressRow(token, name, 'download');
+    const row = this._progressRow(token, name);
     const ch = makeChannel((p) => this._onProgress(p, row));
     try {
       await invoke('sftp_download', {
@@ -933,7 +933,7 @@ export class SftpPanel {
 
   /// Create and register a progress row: name, percent bar and a cancel (✕)
   /// button that trips `sftp_cancel` for its token.
-  _progressRow(token, name, kind) {
+  _progressRow(token, name) {
     const row = document.createElement('div');
     row.className = 'sftp-prog-row';
     row.dataset.token = token;
@@ -1000,7 +1000,7 @@ export class SftpPanel {
   /// Returns null on success, the error otherwise.
   async _uploadOne(entry, file, relDir = '') {
     const token = newToken();
-    const row = this._progressRow(token, file.name, 'upload');
+    const row = this._progressRow(token, file.name);
     const ch = makeChannel((p) => this._onProgress(p, row));
     try {
       const buf = new Uint8Array(await file.arrayBuffer());

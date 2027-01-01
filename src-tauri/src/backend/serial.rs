@@ -110,7 +110,7 @@ pub async fn run(spec: &SessionSpec, io: BackendIo) -> ExitReason {
     // reader task poll the closed flag.
     let port = match serialport::new(device.clone(), baud)
         .data_bits(db)
-        .parity(parity_of(&parity))
+        .parity(parity_of(parity))
         .stop_bits(sb)
         .flow_control(serialport::FlowControl::None)
         .timeout(Duration::from_millis(200))

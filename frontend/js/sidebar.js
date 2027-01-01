@@ -1,7 +1,7 @@
 // SessionSidebar: flat saved-session list (0.4.2: no per-type groups),
 // recents, CRUD dialogs.
 import { invoke } from './ipc.js';
-import { state, emit, on } from './state.js';
+import { on } from './state.js';
 import { t } from './i18n.js';
 import {
   parseJumpInput,
@@ -182,7 +182,7 @@ export class SessionSidebar {
     row.title = this.rowTitle(s);
     row.appendChild(glyph);
     row.appendChild(name);
-    row.addEventListener('click', (e) => {
+    row.addEventListener('click', () => {
       if (this.justDragged) {
         this.justDragged = false;
         return;
