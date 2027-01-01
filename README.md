@@ -163,8 +163,7 @@ Found a security problem? Please report it privately through the
 
 ## How it is made
 
-Written with the help of local AI: a Qwen model running on the author's own
-hardware. Designed and directed by Marek Forkasiewicz, and checked with automated
+Written with the help of a local AI model running on the author's own hardware. Designed and directed by Marek Forkasiewicz, and checked with automated
 tests and scripts that drive the real window.
 
 It stands on other people's work, above all
