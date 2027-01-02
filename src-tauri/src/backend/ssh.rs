@@ -2075,9 +2075,25 @@ mod tests {
     }
 
     /// A free local port (bind :0, then drop the listener).
+    /// A port for a forward under test. Tests run in parallel and take their
+    /// own ports with `bind(:0)`, so a port found that way and released could
+    /// be handed to another test before it is used. These come from below the
+    /// range the OS picks from, and no two calls get the same one.
     async fn free_port() -> u16 {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap().port()
+        use std::sync::atomic::{AtomicU16, Ordering};
+        static NEXT: AtomicU16 = AtomicU16::new(0);
+        let start = (std::process::id() % 10_000) as u16;
+        for _ in 0..10_000 {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let port = 20_000 + (start + n % 10_000) % 10_000;
+            if tokio::net::TcpListener::bind(("127.0.0.1", port))
+                .await
+                .is_ok()
+            {
+                return port;
+            }
+        }
+        panic!("no free port between 20000 and 29999");
     }
 
     #[test]
